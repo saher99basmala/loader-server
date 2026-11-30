@@ -604,144 +604,90 @@ Cards
 ========================================
 */
 
-function unlockAllCards(
-    xml
-) {
+function _cardField(block, name) {
+    const escaped = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const match = block.match(new RegExp(`<DataElem\\b(?=[^>]*\\bname=["']${escaped}["'])[^>]*\\bvalue=["']([^"']*)["']`, 'i'));
+    return match ? match[1] : null;
+}
 
-    if (!Buffer.isBuffer(xml)) {
-        xml = Buffer.from(xml);
-    }
+function _setCardField(block, name, value) {
+    const escaped = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`(<DataElem\\b(?=[^>]*\\bname=["']${escaped}["'])[^>]*\\bvalue=["'])[^"']*(["'])`, 'i');
+    if (pattern.test(block)) return block.replace(pattern, `$1${String(value)}$2`);
+    return block.replace(/<\/DataElem\s*>\s*$/i, `<DataElem name="${name}" type="int" value="${value}"/>\n</DataElem>`);
+}
 
-    const text =
-        xml.toString("utf8");
-
-    const openPattern =
-        /<DataElem\b(?=[^>]*\bname=["']OwnedCards["'])[^>]*>/i;
-
-    const openMatch =
-        text.match(openPattern);
-
-    if (!openMatch) {
-
-        throw new Error(
-            "ظ„ظ… ظٹطھظ… ط§ظ„ط¹ط«ظˆط± ط¹ظ„ظ‰ OwnedCards"
-        );
-
-    }
-
-    const start =
-        openMatch.index;
-
-    const openTag =
-        openMatch[0];
-
-    let position =
-        start + openTag.length;
-
-    let depth =
-        1;
-
-    let end =
-        -1;
-
-    const tagPattern =
-        /<DataElem\b[^>]*>|<\/DataElem\s*>/gi;
-
-    tagPattern.lastIndex =
-        position;
-
-    let tagMatch;
-
-    while (
-        (tagMatch = tagPattern.exec(text)) !== null
-    ) {
-
-        const tag =
-            tagMatch[0];
-
-        if (
-            /^<DataElem\b[^>]*\/\s*>$/i.test(tag)
-        ) {
-
-            continue;
-
-        }
-
-        if (
-            /^<DataElem\b/i.test(tag)
-        ) {
-
-            depth++;
-
-        }
-
-        else if (
-            /^<\/DataElem/i.test(tag)
-        ) {
-
+function _directOwnedCardBlocks(source) {
+    const owned = _findDataElemBlock(source, 'OwnedCards', 0);
+    if (!owned) throw new Error('لم يتم العثور على OwnedCards.');
+    const opening = source.slice(owned.start, source.indexOf('>', owned.start) + 1);
+    const bodyStart = owned.start + opening.length;
+    const bodyEnd = source.lastIndexOf('</DataElem', owned.end);
+    if (bodyEnd < bodyStart) throw new Error('بنية OwnedCards غير صالحة.');
+    const body = source.slice(bodyStart, bodyEnd);
+    const tokenRe = /<DataElem\b[^>]*>|<\/DataElem\s*>/gi;
+    const blocks = [];
+    let depth = 0;
+    let cardStart = -1;
+    let token;
+    while ((token = tokenRe.exec(body))) {
+        const value = token[0];
+        if (/^<DataElem\b/i.test(value)) {
+            if (depth === 0 && !/\/\s*>$/.test(value)) cardStart = token.index;
+            if (!/\/\s*>$/.test(value)) depth++;
+        } else if (depth > 0) {
             depth--;
-
-            if (
-                depth === 0
-            ) {
-
-                end =
-                    tagMatch.index;
-
-                break;
-
+            if (depth === 0 && cardStart >= 0) {
+                blocks.push({ start: bodyStart + cardStart, end: bodyStart + tokenRe.lastIndex });
+                cardStart = -1;
             }
-
         }
-
     }
+    return { owned, blocks };
+}
 
-    if (
-        end === -1
-    ) {
-
-        throw new Error(
-            "ظ„ظ… ظٹطھظ… ط§ظ„ط¹ط«ظˆط± ط¹ظ„ظ‰ ظ†ظ‡ط§ظٹط© OwnedCards"
+function _rewriteOwnedCardsLikeApp(xml, targetCopies) {
+    let source = Buffer.isBuffer(xml) ? xml.toString('utf8') : String(xml);
+    let layout = _directOwnedCardBlocks(source);
+    const ids = new Set();
+    for (const item of layout.blocks) {
+        const block = source.slice(item.start, item.end);
+        const id = _cardField(block, 'cardId');
+        if (id) ids.add(id);
+    }
+    const missing = [];
+    for (let i = 1; i <= 150; i++) {
+        const id = `card_${String(i).padStart(2, '0')}`;
+        if (!ids.has(id)) missing.push(
+            `<DataElem type="dataStore"><DataElem name="cardId" type="string" value="${id}"/><DataElem name="generatedCount" type="int" value="1"/><DataElem name="inStockCount" type="int" value="1"/><DataElem name="isNew" type="bool" value="true"/><DataElem name="maxInStockCount" type="int" value="1"/></DataElem>`
         );
-
+    }
+    if (missing.length) {
+        const ownedEnd = layout.owned.end;
+        const closeStart = source.lastIndexOf('</DataElem', ownedEnd);
+        source = source.slice(0, closeStart) + missing.join('') + source.slice(closeStart);
+        layout = _directOwnedCardBlocks(source);
     }
 
-    let cards =
-        "";
-
-    for (
-        let i = 1;
-        i <= 150;
-        i++
-    ) {
-
-        const cardId =
-            `card_${String(i).padStart(2, "0")}`;
-
-        cards +=
-            `<DataElem type="dataStore">` +
-            `<DataElem name="cardId" type="string" value="${cardId}"/>` +
-            `<DataElem name="generatedCount" type="int" value="1000"/>` +
-            `<DataElem name="inStockCount" type="int" value="1000"/>` +
-            `<DataElem name="isNew" type="bool" value="false"/>` +
-            `<DataElem name="maxInStockCount" type="int" value="1000"/>` +
-            `</DataElem>`;
-
+    // C0931D1: يرفع كل حقل إلى targetCopies ولا ينقص قيمة أعلى موجودة.
+    let changed = source;
+    for (let i = layout.blocks.length - 1; i >= 0; i--) {
+        const item = layout.blocks[i];
+        let block = changed.slice(item.start, item.end);
+        if (!_cardField(block, 'cardId')) continue;
+        for (const field of ['generatedCount', 'inStockCount', 'maxInStockCount']) {
+            const current = Number(_cardField(block, field));
+            if (!Number.isFinite(current) || current < targetCopies) block = _setCardField(block, field, targetCopies);
+        }
+        changed = changed.slice(0, item.start) + block + changed.slice(item.end);
     }
+    return Buffer.from(changed, 'utf8');
+}
 
-    const updated =
-        text.substring(
-            0,
-            start + openTag.length
-        ) +
-        cards +
-        text.substring(
-            end
-        );
-
-    // التطبيق يفتح/يزيد الكروت ثم يجمّدها مباشرةً حتى لا يعيد
-    // صندوق الاستلام ضبطها عند دخول المدينة مرة أخرى.
-    return freezeCards(Buffer.from(updated, "utf8"));
+function unlockAllCards(xml) {
+    // نفس ترتيب التطبيق: فتح الأنواع المفقودة، زيادة النسخ، ثم التجميد.
+    const increased = _rewriteOwnedCardsLikeApp(xml, 1000);
+    return freezeCards(increased);
 }
 
 /*
