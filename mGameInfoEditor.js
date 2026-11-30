@@ -739,10 +739,65 @@ function unlockAllCards(
             end
         );
 
-    return Buffer.from(
-        updated,
-        "utf8"
+    // التطبيق يفتح/يزيد الكروت ثم يجمّدها مباشرةً حتى لا يعيد
+    // صندوق الاستلام ضبطها عند دخول المدينة مرة أخرى.
+    return freezeCards(Buffer.from(updated, "utf8"));
+}
+
+/*
+========================================
+Freeze Cards — منطق التطبيق الأصلي
+========================================
+
+التجميد لا يغيّر generatedCount أو inStockCount أو maxInStockCount.
+بل يعلّم كل الكروت كمقروءة، يثبت تقدم المجموعة بعدد أنواع الكروت،
+ويلغي حالة مكافأة/صندوق الاستلام.
+*/
+function _setCardCollectionValue(source, name, value) {
+    const container = _findDataElemBlock(source, 'CardCollections', 0);
+    if (!container) throw new Error('لم يتم العثور على CardCollections لتحديث ' + name + '.');
+    const block = source.slice(container.start, container.end);
+    const escaped = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`(<DataElem\\b(?=[^>]*\\bname=["']${escaped}["'])[^>]*\\bvalue=["'])[^"']*(["'])`, 'i');
+    const updatedBlock = block.replace(pattern, `$1${String(value).replace(/[$&]/g, '$&')}$2`);
+    if (updatedBlock === block) throw new Error('لم يتم العثور على حقل ' + name + ' داخل CardCollections.');
+    return source.slice(0, container.start) + updatedBlock + source.slice(container.end);
+}
+
+function freezeCards(xml) {
+    const source = Buffer.isBuffer(xml) ? xml.toString('utf8') : String(xml);
+    const owned = _findDataElemBlock(source, 'OwnedCards', 0);
+    if (!owned) throw new Error('لم يتم العثور على OwnedCards لتجميد الكروت.');
+
+    let ownedBody = source.slice(owned.start, owned.end);
+    const cardCount = (ownedBody.match(/<DataElem\b(?=[^>]*\bname=["']cardId["'])[^>]*>/gi) || []).length;
+    if (cardCount <= 0) throw new Error('لا توجد بطاقات مكتسبة لتجميدها.');
+
+    ownedBody = ownedBody.replace(
+        /(<DataElem\b(?=[^>]*\bname=["']isNew["'])[^>]*\bvalue=["'])[^"']*(["'])/gi,
+        '$1false$2'
     );
+
+    let updated = source.slice(0, owned.start) + ownedBody + source.slice(owned.end);
+    updated = _setCardCollectionValue(updated, 'lastSeenCollectionProgress', String(cardCount));
+    updated = _setCardCollectionValue(updated, 'trackedUniqueCollectedCards', String(cardCount));
+    updated = _setCardCollectionValue(updated, 'collectionRewardPending', 'false');
+
+    const verifyOwned = _findDataElemBlock(updated, 'OwnedCards', 0);
+    const remainingNew = verifyOwned
+        ? (updated.slice(verifyOwned.start, verifyOwned.end).match(
+            /<DataElem\b(?=[^>]*\bname=["']isNew["'])[^>]*\bvalue=["'](?:true|1)["']/gi
+        ) || []).length
+        : -1;
+    if (!verifyOwned || remainingNew !== 0) {
+        throw new Error('فشل التحقق من تعليم كل الكروت كمقروءة.');
+    }
+
+    const verify = updated.match(/<DataElem\b(?=[^>]*\bname=["']collectionRewardPending["'])[^>]*\bvalue=["']([^"']*)["']/i);
+    if (!verify || !/^false$/i.test(verify[1])) {
+        throw new Error('فشل التحقق من إلغاء صندوق الاستلام بعد التجميد.');
+    }
+    return Buffer.from(updated, 'utf8');
 }
 
 
@@ -2439,6 +2494,17 @@ const EDITORS = {
 
         },
 
+    freezeCards:
+        function(
+            xml
+        ) {
+
+            return freezeCards(
+                xml
+            );
+
+        },
+
 
     /*
     Land
@@ -2787,6 +2853,7 @@ module.exports = {
     changeLevel,
 
     unlockAllCards,
+    freezeCards,
 
     unlockLandExpansions,
 
