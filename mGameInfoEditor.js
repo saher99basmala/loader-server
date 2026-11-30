@@ -755,12 +755,13 @@ Freeze Cards — منطق التطبيق الأصلي
 */
 function _setCardCollectionValue(source, name, value) {
     const container = _findDataElemBlock(source, 'CardCollections', 0);
-    if (!container) throw new Error('لم يتم العثور على CardCollections لتحديث ' + name + '.');
+    // التطبيق الأصلي يتجاوز الحقل إذا لم يكن موجودًا.
+    if (!container) return source;
     const block = source.slice(container.start, container.end);
     const escaped = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const pattern = new RegExp(`(<DataElem\\b(?=[^>]*\\bname=["']${escaped}["'])[^>]*\\bvalue=["'])[^"']*(["'])`, 'i');
     const updatedBlock = block.replace(pattern, `$1${String(value).replace(/[$&]/g, '$&')}$2`);
-    if (updatedBlock === block) throw new Error('لم يتم العثور على حقل ' + name + ' داخل CardCollections.');
+    if (updatedBlock === block) return source;
     return source.slice(0, container.start) + updatedBlock + source.slice(container.end);
 }
 
@@ -794,7 +795,7 @@ function freezeCards(xml) {
     }
 
     const verify = updated.match(/<DataElem\b(?=[^>]*\bname=["']collectionRewardPending["'])[^>]*\bvalue=["']([^"']*)["']/i);
-    if (!verify || !/^false$/i.test(verify[1])) {
+    if (verify && !/^false$/i.test(verify[1])) {
         throw new Error('فشل التحقق من إلغاء صندوق الاستلام بعد التجميد.');
     }
     return Buffer.from(updated, 'utf8');
