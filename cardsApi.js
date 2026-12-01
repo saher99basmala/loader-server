@@ -1,3 +1,4 @@
+
 'use strict';
 
 const express = require('express');
@@ -436,16 +437,19 @@ function collectionRoute(xml, cardId) {
 
 function colEtNow(nowSec = Math.floor(Date.now() / 1000)) {
     const day = 86400;
-    const nine = 32400;
+    const morning = 9 * 3600;   // 09:00 UTC
+    const evening = 21 * 3600;  // 21:00 UTC
     const base = Math.floor(nowSec / day) * day;
 
-    let result = base + nine;
-
-    if (result <= nowSec) {
-        result = base + 118800;
+    if (nowSec < base + morning) {
+        return base + morning;
     }
 
-    return result;
+    if (nowSec < base + evening) {
+        return base + evening;
+    }
+
+    return base + day + morning;
 }
 
 /* ------------------------------------------------------------
@@ -635,14 +639,20 @@ async function sendOne(cfg, friend, cardId, collectionId, setId, sendCounter) {
             ? parsed.result
             : null;
 
-    /* SendBox uses an empty result object as the normal accepted reply here. */
-    const serverNoOp =
+    /*
+     * A decoded empty result is a server No-Op, not proof that the
+     * card was accepted. Keep transport success separate from operation
+     * success so the caller can report the actual outcome.
+     */
+    const noOp =
         Boolean(resultObject) &&
         Object.keys(resultObject).length === 0;
-    const accepted =
+    const transportOk =
         response.status >= 200 &&
-        response.status < 300 &&
-        serverNoOp;
+        response.status < 300;
+    const accepted =
+        transportOk &&
+        !noOp;
 
     return {
         cardId,
@@ -652,6 +662,8 @@ async function sendOne(cfg, friend, cardId, collectionId, setId, sendCounter) {
         seed,
         httpStatus: response.status,
         accepted: Boolean(accepted),
+        noOp,
+        transportOk,
         responseTsId,
         response: parsed,
         responseText:
@@ -905,8 +917,10 @@ const ids = selectedIds
                 cardsXml,
                 cardId
             );
+            // totalSendCards is the last used counter, so the first
+            // new request must use the next value.
             const sendCounter =
-                startCounter + i;
+                startCounter + i + 1;
 
             try {
                 console.log('[CARDS] SEND', {
@@ -931,7 +945,12 @@ const ids = selectedIds
                 console.log('[CARDS] RESULT', {
                     cardId: result.cardId,
                     status: result.httpStatus,
-                    accepted: result.accepted
+                    accepted: result.accepted,
+                    noOp: result.noOp,
+                    collectionId: result.collectionId,
+                    setId: result.setId,
+                    sendCounter: result.sendCounter,
+                    response: result.response
                 });
 
                 if (result.httpStatus === 403 && !result.accepted) {
@@ -987,7 +1006,7 @@ const ids = selectedIds
             failed: failed.length,
             totalSendCardsBefore: startCounter,
             totalSendCardsAfter:
-                startCounter + ids.length,
+                startCounter + accepted.length,
             sentCardIds: accepted.map(
                 item => item.cardId
             ),
