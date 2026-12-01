@@ -639,9 +639,9 @@ async function sendOne(cfg, friend, cardId, collectionId, setId, sendCounter) {
             : null;
 
     /*
-     * In this SendBox flow, HTTP 2xx with result:{} is the normal
-     * accepted response. Keep noOp for diagnostics, but classify this
-     * specific response as accepted so the batch is not reported failed.
+     * HTTP 2xx only confirms transport success. An empty result object
+     * contains no operation-level confirmation, so classify it as
+     * unknown/no-op rather than claiming that the card was sent.
      */
     const noOp =
         Boolean(resultObject) &&
@@ -649,9 +649,22 @@ async function sendOne(cfg, friend, cardId, collectionId, setId, sendCounter) {
     const transportOk =
         response.status >= 200 &&
         response.status < 300;
+    const explicitAccepted =
+        Boolean(resultObject) &&
+        (
+            resultObject.accepted === true ||
+            resultObject.sent === true ||
+            resultObject.status === 'accepted'
+        );
     const accepted =
         transportOk &&
-        noOp;
+        explicitAccepted;
+    const resultState =
+        accepted
+            ? 'confirmed'
+            : (response.status >= 400
+                ? 'rejected'
+                : (noOp ? 'unknown' : 'unconfirmed'));
 
     return {
         cardId,
@@ -661,6 +674,8 @@ async function sendOne(cfg, friend, cardId, collectionId, setId, sendCounter) {
         seed,
         httpStatus: response.status,
         accepted: Boolean(accepted),
+        confirmed: Boolean(accepted),
+        resultState,
         noOp,
         transportOk,
         responseTsId,
@@ -945,6 +960,8 @@ const ids = selectedIds
                     cardId: result.cardId,
                     status: result.httpStatus,
                     accepted: result.accepted,
+                    confirmed: result.confirmed,
+                    resultState: result.resultState,
                     noOp: result.noOp,
                     collectionId: result.collectionId,
                     setId: result.setId,
@@ -1002,6 +1019,8 @@ const ids = selectedIds
             totalCopies: inventory.totalCopies,
             totalCards: ids.length,
             sentCards: accepted.length,
+            confirmedCards: accepted.length,
+            unknown: results.filter(item => item.resultState === 'unknown').length,
             failed: failed.length,
             totalSendCardsBefore: startCounter,
             totalSendCardsAfter:
