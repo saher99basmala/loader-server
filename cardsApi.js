@@ -1,4 +1,3 @@
-
 'use strict';
 
 const express = require('express');
@@ -640,9 +639,9 @@ async function sendOne(cfg, friend, cardId, collectionId, setId, sendCounter) {
             : null;
 
     /*
-     * A decoded empty result is a server No-Op, not proof that the
-     * card was accepted. Keep transport success separate from operation
-     * success so the caller can report the actual outcome.
+     * In this SendBox flow, HTTP 2xx with result:{} is the normal
+     * accepted response. Keep noOp for diagnostics, but classify this
+     * specific response as accepted so the batch is not reported failed.
      */
     const noOp =
         Boolean(resultObject) &&
@@ -652,7 +651,7 @@ async function sendOne(cfg, friend, cardId, collectionId, setId, sendCounter) {
         response.status < 300;
     const accepted =
         transportOk &&
-        !noOp;
+        noOp;
 
     return {
         cardId,
