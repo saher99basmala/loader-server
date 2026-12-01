@@ -659,12 +659,14 @@ async function sendOne(cfg, friend, cardId, collectionId, setId, sendCounter) {
     const accepted =
         transportOk &&
         explicitAccepted;
+    // Three-state outcome:
+    // confirmed = explicit operation-level confirmation
+    // unknown    = HTTP 2xx without explicit confirmation, including {}
+    // rejected   = non-2xx response
     const resultState =
         accepted
             ? 'confirmed'
-            : (response.status >= 400
-                ? 'rejected'
-                : (noOp ? 'unknown' : 'unconfirmed'));
+            : (transportOk ? 'unknown' : 'rejected');
 
     return {
         cardId,
@@ -1021,6 +1023,7 @@ const ids = selectedIds
             sentCards: accepted.length,
             confirmedCards: accepted.length,
             unknown: results.filter(item => item.resultState === 'unknown').length,
+            rejected: results.filter(item => item.resultState === 'rejected').length,
             failed: failed.length,
             totalSendCardsBefore: startCounter,
             totalSendCardsAfter:
