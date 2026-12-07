@@ -1190,10 +1190,22 @@ function decompressResponse(
 function extractXmlAttribute(tag, names) {
     for (const name of names) {
         const re = new RegExp(
-            '\\b' + name + '\\s*=\\s*["\']([^"\']*)["\']',
+            "\\b" + name + "\\s*=\\s*[\"\']([^\"\']*)[\"\']",
             "i"
         );
         const match = tag.match(re);
+        if (match && match[1]) return match[1].trim();
+    }
+    return "";
+}
+
+function extractXmlText(xml, names) {
+    for (const name of names) {
+        const re = new RegExp(
+            '<\\s*' + name + '\\b[^>]*>\\s*([^<]+?)\\s*<\\s*\\/\\s*' + name + '\\s*>',
+            "i"
+        );
+        const match = xml.match(re);
         if (match && match[1]) return match[1].trim();
     }
     return "";
@@ -1204,26 +1216,25 @@ function extractLocalInfoVersions(localInfoXml) {
         throw new Error("localInfoXml is required for FetchCity");
     }
 
+    // يدعم: Version="..." و FVer="..." في أي عنصر.
+    let bver = extractXmlAttribute(localInfoXml, ["Version", "version", "bver", "BVer"]);
+    let fver = extractXmlAttribute(localInfoXml, ["FVer", "fver", "fver", "fileVersion"]);
+
+    // يدعم: <Version>...</Version> و <FVer>...</FVer>.
+    bver = bver || extractXmlText(localInfoXml, ["Version", "BVer", "BuildVersion"]);
+    fver = fver || extractXmlText(localInfoXml, ["FVer", "FileVersion", "FVersion"]);
+
+    // يدعم صيغ Var/Property/Param التي تحمل الاسم في name/key/id.
     const tags = localInfoXml.match(/<[^>]+>/g) || [];
-    let bver = "";
-    let fver = "";
-
     for (const tag of tags) {
-        if (!bver && /\b(?:Version|version)\b/i.test(tag)) {
-            bver = extractXmlAttribute(tag, ["v", "value", "version"]);
-        }
+        const key = extractXmlAttribute(tag, ["name", "key", "id", "type"]);
+        if (!key) continue;
 
-        if (!fver && /\b(?:FVer|fver)\b/i.test(tag)) {
-            fver = extractXmlAttribute(tag, ["v", "value", "version"]);
+        if (!bver && /^(?:version|bver|buildversion)$/i.test(key)) {
+            bver = extractXmlAttribute(tag, ["v", "value", "version", "data"]);
         }
-
-        // Supports formats such as: <Var name=\"Version\" v=\"...\"/>
-        if (/name\s*=\s*["']Version["']/i.test(tag)) {
-            bver = bver || extractXmlAttribute(tag, ["v", "value", "version"]);
-        }
-
-        if (/name\s*=\s*["']FVer["']/i.test(tag)) {
-            fver = fver || extractXmlAttribute(tag, ["v", "value", "version"]);
+        if (!fver && /^(?:fver|fversion|fileversion)$/i.test(key)) {
+            fver = extractXmlAttribute(tag, ["v", "value", "version", "fver", "data"]);
         }
     }
 
