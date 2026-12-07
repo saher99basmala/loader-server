@@ -1,4 +1,3 @@
-
 /* ========================================
    fetchCity.js
 ======================================== */
@@ -1425,8 +1424,23 @@ async function handleFetchCity(
                 body.cityVer ?? 0
             );
 
-        const localInfoXml =
+        let localInfoXml =
             String(body.localInfoXml || "");
+
+        // يقبل Base64 لتجنب كسر JSON بسبب محارف XML أو UTF-8 غير المرئية.
+        if (!localInfoXml && body.localInfoXmlBase64) {
+            try {
+                localInfoXml = Buffer.from(
+                    String(body.localInfoXmlBase64),
+                    "base64"
+                ).toString("utf8");
+            } catch (decodeError) {
+                return res.status(400).json({
+                    error: "localInfoXmlBase64 غير صالح",
+                    details: String(decodeError.message || decodeError)
+                });
+            }
+        }
 
         if (!cityId) {
 
