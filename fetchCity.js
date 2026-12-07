@@ -1,3 +1,4 @@
+
 /* ========================================
    fetchCity.js
 ======================================== */
@@ -957,7 +958,7 @@ function decodeSaveCity(cityBytes) {
 // ============================================================
 
 function encryptRequest(
-    requestJson
+    payload
 ) {
 
     const iv =
@@ -972,11 +973,12 @@ function encryptRequest(
             iv
         );
 
+    // The Android app sends: UTF-8 JSON -> GZIP -> native cipher.
+    // The caller supplies the already-GZIP-compressed bytes here.
     const plaintext =
-        Buffer.from(
-            requestJson,
-            "utf8"
-        );
+        Buffer.isBuffer(payload)
+            ? payload
+            : Buffer.from(payload, "utf8");
 
     const ciphertext =
         Buffer.concat([
@@ -1183,16 +1185,84 @@ function decompressResponse(
 }
 
 // ============================================================
+// LOCALINFO VERSION EXTRACTION
+// ============================================================
+
+function extractXmlAttribute(tag, names) {
+    for (const name of names) {
+        const re = new RegExp(
+            '\\b' + name + '\\s*=\\s*["\']([^"\']*)["\']',
+            "i"
+        );
+        const match = tag.match(re);
+        if (match && match[1]) return match[1].trim();
+    }
+    return "";
+}
+
+function extractLocalInfoVersions(localInfoXml) {
+    if (typeof localInfoXml !== "string" || !localInfoXml.trim()) {
+        throw new Error("localInfoXml is required for FetchCity");
+    }
+
+    const tags = localInfoXml.match(/<[^>]+>/g) || [];
+    let bver = "";
+    let fver = "";
+
+    for (const tag of tags) {
+        if (!bver && /\b(?:Version|version)\b/i.test(tag)) {
+            bver = extractXmlAttribute(tag, ["v", "value", "version"]);
+        }
+
+        if (!fver && /\b(?:FVer|fver)\b/i.test(tag)) {
+            fver = extractXmlAttribute(tag, ["v", "value", "version"]);
+        }
+
+        // Supports formats such as: <Var name=\"Version\" v=\"...\"/>
+        if (/name\s*=\s*["']Version["']/i.test(tag)) {
+            bver = bver || extractXmlAttribute(tag, ["v", "value", "version"]);
+        }
+
+        if (/name\s*=\s*["']FVer["']/i.test(tag)) {
+            fver = fver || extractXmlAttribute(tag, ["v", "value", "version"]);
+        }
+    }
+
+    if (!bver || !fver) {
+        throw new Error(
+            `LocalInfo.xml missing Version/FVer (Version=${Boolean(bver)}, FVer=${Boolean(fver)})`
+        );
+    }
+
+    return { bver, fver };
+}
+
+// ============================================================
 // REQUEST PLAYRIX
 // ============================================================
 
 async function requestFetchCity(
     cityId,
-    cityVer
+    cityVer,
+    localInfoXml
 ) {
 
+    const { bver, fver } =
+        extractLocalInfoVersions(localInfoXml);
+
     const requestJson =
-        `{"cityId":"","cityVer":${cityVer},"fetchCityId":"${cityId}","important":true}`;
+        JSON.stringify({
+            cityId: "",
+            cityVer: Number(cityVer),
+            fetchCityId: cityId,
+            important: true
+        });
+
+    // Matches the app flow: JSON UTF-8 -> GZIP -> encodeFetchBody.
+    const compressedRequest =
+        zlib.gzipSync(
+            Buffer.from(requestJson, "utf8")
+        );
 
     console.log(
         `[FetchCity] request cityId=${cityId} cityVer=${cityVer}`
@@ -1200,7 +1270,7 @@ async function requestFetchCity(
 
     const encrypted =
         encryptRequest(
-            requestJson
+            compressedRequest
         );
 
     const controller =
@@ -1238,10 +1308,10 @@ async function requestFetchCity(
                             "i",
 
                         "ts-bver":
-                            "bver",
+                            String(bver),
 
                         "ts-fver":
-                            "fver",
+                            String(fver),
 
                         "ts-gpid":
                             "new",
@@ -1270,9 +1340,12 @@ async function requestFetchCity(
                     "utf8"
                 );
 
-            throw new Error(
+            const upstreamError = new Error(
                 `Upstream HTTP ${response.status}: ${text}`
             );
+
+            upstreamError.statusCode = response.status;
+            throw upstreamError;
         }
 
         const responseTsId =
@@ -1349,8 +1422,11 @@ async function handleFetchCity(
 
         const cityVer =
             Number(
-                body.cityVer || 0
+                body.cityVer ?? 0
             );
+
+        const localInfoXml =
+            String(body.localInfoXml || "");
 
         if (!cityId) {
 
@@ -1376,13 +1452,14 @@ async function handleFetchCity(
         }
 
         console.log(
-            `[FetchCity] incoming cityId=${cityId} cityVer=${cityVer}`
+            `[FetchCity] incoming cityId=${cityId} cityVer=${cityVer} localInfoBytes=${Buffer.byteLength(localInfoXml, "utf8")}`
         );
 
         const json =
             await requestFetchCity(
                 cityId,
-                cityVer
+                cityVer,
+                localInfoXml
             );
 
         if (
@@ -1458,16 +1535,24 @@ async function handleFetchCity(
                 : err
         );
 
+        const statusCode =
+            Number.isInteger(err && err.statusCode) &&
+            err.statusCode >= 400 &&
+            err.statusCode < 600
+                ? err.statusCode
+                : 500;
+
         return res
-            .status(500)
-            .send(
-                String(
+            .status(statusCode)
+            .json({
+                ok: false,
+                error: String(
                     err &&
                     err.message
                         ? err.message
                         : err
                 )
-            );
+            });
     }
 }
 
