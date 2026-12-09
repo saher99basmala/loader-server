@@ -2953,8 +2953,93 @@ async function handleDecodeFriends(
 }
 
 // ============================================================
+// APP BINARY FETCHCITY ROUTE
+// ============================================================
+// تطبيق Android يستعمل: POST /api/1/FetchCity?cityId=...
+// server.js يركب هذا الراوتر تحت /api، لذلك يصبح المسار /api/1/FetchCity.
+// لا نفك أو نعدل الجسم الثنائي؛ نمرره كما هو إلى Playrix ونعيد الرد كما هو.
+
+const APP_FETCHCITY_ENDPOINT =
+    process.env.APP_FETCHCITY_ENDPOINT ||
+    "https://township.playrix.com/api/1/FetchCity?cityId=";
+
+async function handleAppBinaryFetchCity(req, res) {
+    const cityId = String(req.query.cityId || "").trim();
+
+    if (!cityId) {
+        return res.status(400).json({
+            ok: false,
+            error: "cityId is required"
+        });
+    }
+
+    if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        return res.status(400).json({
+            ok: false,
+            error: "application/octet-stream body is required"
+        });
+    }
+
+    const forwardHeaders = {
+        "Accept-Encoding": "identity",
+        "Content-Type": "application/octet-stream",
+        "User-Agent": req.get("user-agent") || "okhttp/4.9.0"
+    };
+
+    for (const name of ["ts-id", "ts-bver", "ts-fver", "ts-gpid", "ts-bp"]) {
+        const value = req.get(name);
+        if (value) forwardHeaders[name] = value;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(
+        () => controller.abort(),
+        Number(process.env.FETCHCITY_TIMEOUT_MS || 25000)
+    );
+
+    try {
+        const upstream = await fetch(
+            APP_FETCHCITY_ENDPOINT + encodeURIComponent(cityId),
+            {
+                method: "POST",
+                headers: forwardHeaders,
+                body: req.body,
+                signal: controller.signal
+            }
+        );
+
+        const responseBody = Buffer.from(await upstream.arrayBuffer());
+
+        res.status(upstream.status);
+        res.set("Content-Type", "application/octet-stream");
+
+        const responseTsId = upstream.headers.get("ts-id");
+        if (responseTsId) res.set("ts-id", responseTsId);
+
+        return res.send(responseBody);
+    } catch (error) {
+        console.error("[FetchCity App] proxy error:", error.message || error);
+        return res.status(502).json({
+            ok: false,
+            error: "FetchCity upstream request failed"
+        });
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+// ============================================================
 // ROUTES
 // ============================================================
+
+router.post(
+    "/1/FetchCity",
+    express.raw({
+        type: "application/octet-stream",
+        limit: "50mb"
+    }),
+    handleAppBinaryFetchCity
+);
 
 router.post(
     "/",
