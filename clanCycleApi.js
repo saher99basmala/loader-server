@@ -185,7 +185,45 @@ async function playrixRequest(operation, worker, payload, requestHeaders = {}) {
 function memberClanId(response) {
     const result = response && response.result ? response.result : response;
     const member = result && (result.clanMember || result.member);
-    return text(member && (member.clanId || member.clan_id)) || text(result && (result.clanId || result.clan_id));
+    const direct = text(member && (member.clanId || member.clan_id)) || text(result && (result.clanId || result.clan_id));
+    if (direct) return direct;
+
+    // Some responses wrap the member object under a versioned/nested field.
+    // Search only for clanId/clan_id keys, without logging the response body.
+    function findClanId(value) {
+        if (!value || typeof value !== "object") return "";
+        if (Array.isArray(value)) {
+            for (const item of value) {
+                const found = findClanId(item);
+                if (found) return found;
+            }
+            return "";
+        }
+        for (const [key, child] of Object.entries(value)) {
+            if ((key === "clanId" || key === "clan_id") && text(child)) return text(child);
+            const found = findClanId(child);
+            if (found) return found;
+        }
+        return "";
+    }
+    return findClanId(response);
+}
+
+function wait(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+async function verifyMemberClan(worker, requestHeaders, attempts = 5) {
+    let lastClanId = "";
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+        const response = await playrixRequest("GetClanMemberData", worker, {
+            cityId: worker.cityId, userId: worker.cityId, consistentRead: true, more: true
+        }, requestHeaders);
+        lastClanId = memberClanId(response.decoded);
+        if (lastClanId) return lastClanId;
+        if (attempt < attempts) await wait(1000);
+    }
+    return lastClanId;
 }
 
 async function executeCycle(worker, requestHeaders, log) {
@@ -214,10 +252,7 @@ async function executeCycle(worker, requestHeaders, log) {
     }, requestHeaders);
     log.push({ stage: "join_request", ok: true });
 
-    const afterJoin = await playrixRequest("GetClanMemberData", worker, {
-        cityId: worker.cityId, userId: worker.cityId, consistentRead: false, more: true
-    }, requestHeaders);
-    const clanAfterJoin = memberClanId(afterJoin.decoded);
+    const clanAfterJoin = await verifyMemberClan(worker, requestHeaders, 5);
     if (clanAfterJoin !== originalClanId) {
         throw new Error(`join verification failed: expected ${originalClanId}, got ${clanAfterJoin || "empty"}`);
     }
