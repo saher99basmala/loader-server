@@ -319,7 +319,16 @@ function firstTaskIdForRegata(decoded, regataId) {
     const current = list.find(item => Number(item && item.regataId) === Number(regataId)) || list[0];
     if (!current || typeof current !== "object") return "";
     for (const [key, value] of Object.entries(current)) {
-        if (/^t\d+$/i.test(key) && value && typeof value === "object" && text(value.id)) return text(value.id);
+        if (!/^t\d+$/i.test(key)) continue;
+        if (value && typeof value === "object" && text(value.id)) return text(value.id);
+        if (typeof value === "string" && value.trim().startsWith("{")) {
+            try {
+                const parsed = JSON.parse(value);
+                if (parsed && text(parsed.id)) return text(parsed.id);
+            } catch (_) {
+                // Ignore malformed historical task entries and inspect the next task.
+            }
+        }
     }
     return "";
 }
@@ -358,6 +367,9 @@ async function finishRegataTask(worker, requestHeaders, task) {
 }
 
 function regataContainsTask(value, taskId) {
+    if (typeof value === "string" && value.trim().startsWith("{")) {
+        try { return regataContainsTask(JSON.parse(value), taskId); } catch (_) { return false; }
+    }
     if (!value || typeof value !== "object") return false;
     if (Array.isArray(value)) return value.some(item => regataContainsTask(item, taskId));
     for (const [key, child] of Object.entries(value)) {
