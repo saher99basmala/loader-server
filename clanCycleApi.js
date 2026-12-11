@@ -233,6 +233,19 @@ async function verifyMemberClan(worker, requestHeaders, attempts = 5) {
     return lastClanId;
 }
 
+async function verifyMemberLeft(worker, requestHeaders, attempts = 5) {
+    let lastClanId = "";
+    for (let attempt = 1; attempt <= attempts; attempt += 1) {
+        const response = updateSessionToken(requestHeaders, await playrixRequest("GetClanMemberData", worker, {
+            cityId: worker.cityId, userId: worker.cityId, consistentRead: true, more: true
+        }, requestHeaders));
+        lastClanId = memberClanId(response.decoded);
+        if (!lastClanId) return true;
+        if (attempt < attempts) await wait(1000);
+    }
+    return false;
+}
+
 async function executeCycle(worker, requestHeaders, log) {
     const originalClanId = worker.clanId;
     log.push({ stage: "parsed", ok: true, cityId: worker.cityId, clanId: originalClanId });
@@ -243,11 +256,14 @@ async function executeCycle(worker, requestHeaders, log) {
     }, requestHeaders));
     log.push({ stage: "leave_request", ok: true });
 
-    const afterLeave = updateSessionToken(requestHeaders, await playrixRequest("GetClanMemberData", worker, {
-        cityId: worker.cityId, userId: worker.cityId, consistentRead: false, more: true
-    }, requestHeaders));
-    const clanAfterLeave = memberClanId(afterLeave.decoded);
-    if (clanAfterLeave) throw new Error(`leave verification failed: member still belongs to ${clanAfterLeave}`);
+    const leftVerified = await verifyMemberLeft(worker, requestHeaders, 5);
+    if (!leftVerified) {
+        const check = await playrixRequest("GetClanMemberData", worker, {
+            cityId: worker.cityId, userId: worker.cityId, consistentRead: true, more: true
+        }, requestHeaders);
+        const clanAfterLeave = memberClanId(check.decoded);
+        throw new Error(`leave verification failed: member still belongs to ${clanAfterLeave || "an unknown clan"}`);
+    }
     log.push({ stage: "leave_verified", ok: true });
 
     updateSessionToken(requestHeaders, await playrixRequest("AddClanMember", worker, {
