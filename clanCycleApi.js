@@ -278,7 +278,7 @@ async function executeCycle(worker, requestHeaders, log) {
     updateSessionToken(requestHeaders, await playrixRequest("AddClanMember", worker, {
         cityId: worker.cityId, userId: worker.cityId, clanId: originalClanId,
         donateVersion: 537, from: "free", level: Number(worker.playerLevel) || 20,
-        name: worker.cityName || "Township", pic: "", rMul: "", resultVersion: 2,
+        name: worker.cityName || "Township", opt: 0, pic: "", rMul: "", resultVersion: 2,
         rp: true, searchClanHashV2: "489_1_1_101_0", searchClanRange: 0,
         sp: "", type: 1
     }, requestHeaders));
