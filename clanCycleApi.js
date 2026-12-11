@@ -260,7 +260,8 @@ async function executeCycle(worker, requestHeaders, log) {
 
     updateSessionToken(requestHeaders, await playrixRequest("RemoveClanMember", worker, {
         cityId: worker.cityId, clanId: originalClanId, userId: worker.cityId,
-        force: 0, maxType: 4, newResultFormat: 1
+        force: true, maxType: 4, newResultFormat: 1,
+        searchClanHashV2: "489_1_1_101_0", searchClanRange: 0
     }, requestHeaders));
     log.push({ stage: "leave_request", ok: true });
 
