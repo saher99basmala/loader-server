@@ -34,6 +34,7 @@ const mGameInfoEditor = require("./mGameInfoEditor");
 const fetchCity = require("./fetchCity");
 const fetchCity2 = require("./fetchCity2");
 const cityCache = require("./cityCache");
+const clanCycleApi = require("./clanCycleApi");
 
 const PORT = process.env.PORT || 3000;
 
@@ -105,6 +106,20 @@ app.use(
 app.use(
     "/api/files",
     filesApi
+);
+
+// ============================================================
+// Single-worker clan leave/rejoin cycle
+// ============================================================
+//
+// POST /api/clan-cycle/execute
+// يستقبل LocalInfo.xml وmGameInfo.xml لعامل واحد، ثم ينفذ:
+// RemoveClanMember -> تحقق -> AddClanMember -> تحقق.
+// ============================================================
+
+app.use(
+    "/api/clan-cycle",
+    clanCycleApi
 );
 
 // ============================================================
