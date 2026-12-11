@@ -213,12 +213,19 @@ function wait(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function updateSessionToken(requestHeaders, response) {
+    if (response && response.tsToken) {
+        requestHeaders["ts-token"] = response.tsToken;
+    }
+    return response;
+}
+
 async function verifyMemberClan(worker, requestHeaders, attempts = 5) {
     let lastClanId = "";
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
-        const response = await playrixRequest("GetClanMemberData", worker, {
+        const response = updateSessionToken(requestHeaders, await playrixRequest("GetClanMemberData", worker, {
             cityId: worker.cityId, userId: worker.cityId, consistentRead: true, more: true
-        }, requestHeaders);
+        }, requestHeaders));
         lastClanId = memberClanId(response.decoded);
         if (lastClanId) return lastClanId;
         if (attempt < attempts) await wait(1000);
@@ -230,26 +237,26 @@ async function executeCycle(worker, requestHeaders, log) {
     const originalClanId = worker.clanId;
     log.push({ stage: "parsed", ok: true, cityId: worker.cityId, clanId: originalClanId });
 
-    await playrixRequest("RemoveClanMember", worker, {
+    updateSessionToken(requestHeaders, await playrixRequest("RemoveClanMember", worker, {
         cityId: worker.cityId, clanId: originalClanId, userId: worker.cityId,
         force: 0, maxType: 4, newResultFormat: 1
-    }, requestHeaders);
+    }, requestHeaders));
     log.push({ stage: "leave_request", ok: true });
 
-    const afterLeave = await playrixRequest("GetClanMemberData", worker, {
+    const afterLeave = updateSessionToken(requestHeaders, await playrixRequest("GetClanMemberData", worker, {
         cityId: worker.cityId, userId: worker.cityId, consistentRead: false, more: true
-    }, requestHeaders);
+    }, requestHeaders));
     const clanAfterLeave = memberClanId(afterLeave.decoded);
     if (clanAfterLeave) throw new Error(`leave verification failed: member still belongs to ${clanAfterLeave}`);
     log.push({ stage: "leave_verified", ok: true });
 
-    await playrixRequest("AddClanMember", worker, {
+    updateSessionToken(requestHeaders, await playrixRequest("AddClanMember", worker, {
         cityId: worker.cityId, userId: worker.cityId, clanId: originalClanId,
         donateVersion: 537, from: "free", level: Number(worker.playerLevel) || 20,
         name: worker.cityName || "Township", pic: "", rMul: "", resultVersion: 2,
         rp: true, searchClanHashV2: "489_1_1_101_0", searchClanRange: 0,
         sp: "", type: 1
-    }, requestHeaders);
+    }, requestHeaders));
     log.push({ stage: "join_request", ok: true });
 
     const clanAfterJoin = await verifyMemberClan(worker, requestHeaders, 5);
