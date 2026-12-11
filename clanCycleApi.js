@@ -348,11 +348,24 @@ async function finishRegataTask(worker, requestHeaders, task) {
     }, requestHeaders));
 }
 
+function regataContainsTask(value, taskId) {
+    if (!value || typeof value !== "object") return false;
+    if (Array.isArray(value)) return value.some(item => regataContainsTask(item, taskId));
+    for (const [key, child] of Object.entries(value)) {
+        if ((key === "id" || /^t\d+$/i.test(key)) && text(child) === taskId) return true;
+        if (regataContainsTask(child, taskId)) return true;
+    }
+    return false;
+}
+
 async function executeLocalWorker(worker, requestHeaders, task, log) {
     log.push({ stage: "local_worker_validated", ok: true, taskId: task.taskId, regataId: task.regataId });
 
     const before = await getRegataResult(worker, requestHeaders);
-    log.push({ stage: "regata_result_before", ok: true, decoded: before.decoded || null });
+    if (!before.decoded || !regataContainsTask(before.decoded, task.taskId)) {
+        throw new Error(`taskId ${task.taskId} was not found in GetRegataResult for regataId ${task.regataId}; no clan change was performed`);
+    }
+    log.push({ stage: "regata_result_before", ok: true, taskIdVerified: true });
 
     const cycle = await executeCycle(worker, requestHeaders, log);
 
@@ -360,7 +373,7 @@ async function executeLocalWorker(worker, requestHeaders, task, log) {
     log.push({ stage: "finish_regata_task", ok: true, decoded: finished.decoded || null });
 
     const after = await getRegataResult(worker, requestHeaders);
-    log.push({ stage: "regata_result_after", ok: true, decoded: after.decoded || null });
+    log.push({ stage: "regata_result_after", ok: true, taskId: task.taskId, resultAvailable: Boolean(after.decoded) });
 
     return { cycle, task, regataBefore: before.decoded || null, regataAfter: after.decoded || null };
 }
