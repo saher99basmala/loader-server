@@ -395,10 +395,29 @@ async function executeLocalWorker(worker, requestHeaders, task, log) {
     const finished = await finishRegataTask(worker, requestHeaders, task);
     log.push({ stage: "finish_regata_task", ok: true, decoded: finished.decoded || null });
 
-    const after = await getRegataResult(worker, requestHeaders);
-    log.push({ stage: "regata_result_after", ok: true, taskId: task.taskId, resultAvailable: Boolean(after.decoded) });
+    let after = null;
+    let afterVerification = "verified";
+    try {
+        after = await getRegataResult(worker, requestHeaders);
+        log.push({ stage: "regata_result_after", ok: true, taskId: task.taskId, resultAvailable: Boolean(after.decoded) });
+    } catch (error) {
+        if (error.statusCode !== 403) throw error;
+        afterVerification = "pending_403";
+        log.push({
+            stage: "regata_result_after",
+            ok: false,
+            verification: "pending",
+            warning: "FinishRegataTask succeeded, but the final GetRegataResult request returned HTTP 403"
+        });
+    }
 
-    return { cycle, task, regataBefore: before.decoded || null, regataAfter: after.decoded || null };
+    return {
+        cycle,
+        task,
+        regataBefore: before.decoded || null,
+        regataAfter: after && after.decoded ? after.decoded : null,
+        afterVerification
+    };
 }
 
 router.get("/health", (_req, res) => res.json({ ok: true, service: "single-worker-clan-cycle" }));
@@ -427,6 +446,7 @@ router.post("/local-worker/execute", async (req, res) => {
             task: result.task,
             regataBefore: result.regataBefore,
             regataAfter: result.regataAfter,
+            afterVerification: result.afterVerification,
             log,
             durationMs: Date.now() - startedAt
         });
