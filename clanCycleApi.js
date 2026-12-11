@@ -293,9 +293,7 @@ async function executeCycle(worker, requestHeaders, log) {
 
 function parseLocalTask(body, worker) {
     const input = body && body.task && typeof body.task === "object" ? body.task : {};
-    const gameTask = firstNode(parser.parse(worker.gameInfoXml), "Task") || firstNode(parser.parse(worker.gameInfoXml), "FreeTask") || {};
-    const taskId = text(input.taskId || input.id || firstAttr(gameTask, ["id", "taskId"]));
-    if (!taskId) throw new Error("task.taskId is required for local Regatta execution");
+    const taskId = text(input.taskId || input.id);
 
     const regataId = Number(input.regataId || worker.regata.id || 0);
     if (!Number.isFinite(regataId) || regataId <= 0) throw new Error("task.regataId is required and must be positive");
@@ -313,6 +311,17 @@ function parseLocalTask(body, worker) {
         retry: input.retry === undefined ? true : Boolean(input.retry),
         rp: input.rp === undefined ? true : Boolean(input.rp)
     };
+}
+
+function firstTaskIdForRegata(decoded, regataId) {
+    const root = decoded && decoded.result ? decoded.result : decoded;
+    const list = root && Array.isArray(root.regataList) ? root.regataList : [];
+    const current = list.find(item => Number(item && item.regataId) === Number(regataId)) || list[0];
+    if (!current || typeof current !== "object") return "";
+    for (const [key, value] of Object.entries(current)) {
+        if (/^t\d+$/i.test(key) && value && typeof value === "object" && text(value.id)) return text(value.id);
+    }
+    return "";
 }
 
 async function getRegataResult(worker, requestHeaders) {
@@ -359,9 +368,10 @@ function regataContainsTask(value, taskId) {
 }
 
 async function executeLocalWorker(worker, requestHeaders, task, log) {
-    log.push({ stage: "local_worker_validated", ok: true, taskId: task.taskId, regataId: task.regataId });
-
     const before = await getRegataResult(worker, requestHeaders);
+    if (!task.taskId) task.taskId = firstTaskIdForRegata(before.decoded, task.regataId);
+    if (!task.taskId) throw new Error(`no active task was found in GetRegataResult for regataId ${task.regataId}; no clan change was performed`);
+    log.push({ stage: "local_worker_validated", ok: true, taskId: task.taskId, regataId: task.regataId, taskSource: "request_or_current_regata" });
     if (!before.decoded || !regataContainsTask(before.decoded, task.taskId)) {
         throw new Error(`taskId ${task.taskId} was not found in GetRegataResult for regataId ${task.regataId}; no clan change was performed`);
     }
