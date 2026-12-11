@@ -1,0 +1,250 @@
+"use strict";
+
+const express = require("express");
+const crypto = require("crypto");
+const zlib = require("zlib");
+const fetch = require("node-fetch");
+const { XMLParser } = require("fast-xml-parser");
+
+const router = express.Router();
+
+const MAX_XML = Number(process.env.CLAN_CYCLE_MAX_XML || 50 * 1024 * 1024);
+const TIMEOUT_MS = Number(process.env.CLAN_CYCLE_TIMEOUT_MS || 15000);
+const PLAYRIX_BASE = process.env.PLAYRIX_BASE_URL || "https://township.playrix.com/api/1";
+const AES_KEY_TEXT = process.env.PLAYRIX_AES_KEY || process.env.FETCHCITY_AES_KEY || "";
+const AES_KEY = Buffer.from(AES_KEY_TEXT, "utf8");
+
+const parser = new XMLParser({
+    ignoreAttributes: false,
+    attributeNamePrefix: "@_",
+    parseTagValue: false,
+    trimValues: false
+});
+
+function text(value) {
+    if (value === undefined || value === null) return "";
+    return String(value).trim();
+}
+
+function asArray(value) {
+    if (value === undefined || value === null) return [];
+    return Array.isArray(value) ? value : [value];
+}
+
+function firstAttr(node, names) {
+    if (!node || typeof node !== "object") return "";
+    for (const name of names) {
+        const value = node[`@_${name}`] ?? node[name];
+        if (text(value)) return text(value);
+    }
+    return "";
+}
+
+function findNodes(node, tag, out = []) {
+    if (!node || typeof node !== "object") return out;
+    if (Array.isArray(node)) {
+        for (const item of node) findNodes(item, tag, out);
+        return out;
+    }
+    for (const [key, value] of Object.entries(node)) {
+        const clean = key.includes(":") ? key.split(":").pop() : key;
+        if (clean === tag) out.push(...asArray(value));
+        if (value && typeof value === "object") findNodes(value, tag, out);
+    }
+    return out;
+}
+
+function firstNode(root, tag) {
+    return findNodes(root, tag, [])[0] || null;
+}
+
+function parseWorker(localInfoXml, gameInfoXml) {
+    if (typeof localInfoXml !== "string" || !localInfoXml.trim()) {
+        throw new Error("localInfoXml is required");
+    }
+    if (typeof gameInfoXml !== "string" || !gameInfoXml.trim()) {
+        throw new Error("gameInfoXml is required");
+    }
+    if (Buffer.byteLength(localInfoXml, "utf8") > MAX_XML || Buffer.byteLength(gameInfoXml, "utf8") > MAX_XML) {
+        throw new Error("XML exceeds configured size limit");
+    }
+
+    const local = parser.parse(localInfoXml);
+    const game = parser.parse(gameInfoXml);
+    const version = firstNode(local, "Version") || {};
+    const aws = firstNode(local, "AWS") || {};
+    const regataCenter = firstNode(game, "RegataCenter") || firstNode(local, "RegataCenter") || {};
+    const regata = firstNode(game, "Regata") || firstNode(local, "Regata") || {};
+
+    const cityId = firstAttr(aws, ["cityId", "city_id"]) || firstAttr(firstNode(local, "Var") || {}, ["cityId"]);
+    const clanId = firstAttr(regataCenter, ["clanId", "clan_id"]) || firstAttr(regata, ["clanId", "clan_id"]);
+    const cityVersion = firstAttr(version, ["version", "ver"]);
+    const buildVersion = firstAttr(version, ["FVer", "fver", "buildVersion"]);
+    const cityName = firstAttr(firstNode(local, "friend") || {}, ["city_name", "name"]);
+    const playerLevel = firstAttr(firstNode(local, "friend") || {}, ["level", "lvl"]);
+    const tsToken = firstAttr(aws, ["token", "tsToken", "ts-token"]);
+
+    if (!cityId) throw new Error("cityId was not found in LocalInfo.xml");
+    if (!clanId) throw new Error("clanId was not found in RegataCenter/Regata");
+
+    return {
+        cityId,
+        clanId,
+        cityName,
+        playerLevel,
+        cityVersion,
+        buildVersion,
+        tsToken,
+        localInfoXml,
+        gameInfoXml,
+        regata: {
+            id: firstAttr(regata, ["id", "regataId"]),
+            clanId: firstAttr(regata, ["clanId", "clan_id"]),
+            score: firstAttr(regata, ["score"])
+        }
+    };
+}
+
+function requireKey() {
+    if (AES_KEY.length !== 16) {
+        throw new Error("PLAYRIX_AES_KEY must be exactly 16 UTF-8 bytes");
+    }
+}
+
+function encryptPayload(payload) {
+    requireKey();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-128-gcm", AES_KEY, iv);
+    const compressed = zlib.gzipSync(Buffer.from(JSON.stringify(payload), "utf8"));
+    const body = Buffer.concat([cipher.update(compressed), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return { body, tsId: `002${iv.toString("hex")}${tag.toString("hex")}` };
+}
+
+function decryptPayload(body, tsId) {
+    requireKey();
+    if (!tsId || !String(tsId).startsWith("002")) return null;
+    const hex = String(tsId).slice(3);
+    if (hex.length < 56) return null;
+    const iv = Buffer.from(hex.slice(0, 24), "hex");
+    const tag = Buffer.from(hex.slice(24, 56), "hex");
+    const decipher = crypto.createDecipheriv("aes-128-gcm", AES_KEY, iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(body), decipher.final()]);
+    const uncompressed = plain[0] === 0x1f && plain[1] === 0x8b ? zlib.gunzipSync(plain) : plain;
+    return JSON.parse(uncompressed.toString("utf8"));
+}
+
+function upstreamError(status, body) {
+    const error = new Error(`Playrix HTTP ${status}`);
+    error.statusCode = status;
+    error.body = body;
+    return error;
+}
+
+async function playrixRequest(operation, worker, payload, requestHeaders = {}) {
+    const encrypted = encryptPayload(payload);
+    const endpoint = `${PLAYRIX_BASE.replace(/\/$/, "")}/${operation}?cityId=${encodeURIComponent(worker.cityId)}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    const headers = {
+        "Content-Type": "application/octet-stream",
+        "Accept-Encoding": "gzip",
+        "User-Agent": `Township/${worker.buildVersion || "40.1.0"} (Android 13)`,
+        "ts-bver": worker.cityVersion || worker.buildVersion || "40.1.0",
+        "x-version": worker.cityVersion || worker.buildVersion || "40.1.0",
+        "ts-fver": worker.buildVersion || "4000",
+        "ts-gpid": "new",
+        "ts-token": requestHeaders["ts-token"] || requestHeaders["TS-TOKEN"] || worker.tsToken,
+        "ts-id": encrypted.tsId,
+        "ts-bp": operation === "SaveCity" ? "i" : "g",
+        "isnewclanuienabled": "true",
+        "IsNewClanUIEnabled": "true",
+        "X-Request-ID": crypto.randomUUID()
+    };
+    for (const name of ["authorization", "cookie", "x-request-id", "ts-bp", "ts-token", "ts-bver", "ts-fver", "ts-gpid"]) {
+        const supplied = requestHeaders[name] || requestHeaders[name.toLowerCase()] || requestHeaders[name.toUpperCase()];
+        if (supplied) headers[name] = String(supplied);
+    }
+
+    try {
+        const response = await fetch(endpoint, { method: "POST", headers, body: encrypted.body, signal: controller.signal });
+        const responseBody = Buffer.from(await response.arrayBuffer());
+        const responseTsId = response.headers.get("ts-id") || response.headers.get("TS-ID");
+        let decoded = null;
+        try { decoded = responseBody.length && responseTsId ? decryptPayload(responseBody, responseTsId) : null; } catch (_) { decoded = null; }
+        if (!response.ok) throw upstreamError(response.status, decoded || responseBody.toString("utf8").slice(0, 1000));
+        return { status: response.status, decoded, tsToken: response.headers.get("ts-token") || response.headers.get("TS-TOKEN") || "" };
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+function memberClanId(response) {
+    const result = response && response.result ? response.result : response;
+    const member = result && (result.clanMember || result.member);
+    return text(member && (member.clanId || member.clan_id)) || text(result && (result.clanId || result.clan_id));
+}
+
+async function executeCycle(worker, requestHeaders, log) {
+    const originalClanId = worker.clanId;
+    log.push({ stage: "parsed", ok: true, cityId: worker.cityId, clanId: originalClanId });
+
+    await playrixRequest("RemoveClanMember", worker, {
+        cityId: worker.cityId, clanId: originalClanId, userId: worker.cityId,
+        force: 0, maxType: 4, newResultFormat: 1
+    }, requestHeaders);
+    log.push({ stage: "leave_request", ok: true });
+
+    const afterLeave = await playrixRequest("GetClanMemberData", worker, {
+        cityId: worker.cityId, userId: worker.cityId, consistentRead: false, more: true
+    }, requestHeaders);
+    const clanAfterLeave = memberClanId(afterLeave.decoded);
+    if (clanAfterLeave) throw new Error(`leave verification failed: member still belongs to ${clanAfterLeave}`);
+    log.push({ stage: "leave_verified", ok: true });
+
+    await playrixRequest("AddClanMember", worker, {
+        cityId: worker.cityId, userId: worker.cityId, clanId: originalClanId,
+        donateVersion: 537, from: "free", level: Number(worker.playerLevel) || 20,
+        name: worker.cityName || "Township", pic: "", rMul: "", resultVersion: 2,
+        rp: true, searchClanHashV2: "489_1_1_101_0", searchClanRange: 0,
+        sp: "", type: 1
+    }, requestHeaders);
+    log.push({ stage: "join_request", ok: true });
+
+    const afterJoin = await playrixRequest("GetClanMemberData", worker, {
+        cityId: worker.cityId, userId: worker.cityId, consistentRead: false, more: true
+    }, requestHeaders);
+    const clanAfterJoin = memberClanId(afterJoin.decoded);
+    if (clanAfterJoin !== originalClanId) {
+        throw new Error(`join verification failed: expected ${originalClanId}, got ${clanAfterJoin || "empty"}`);
+    }
+    log.push({ stage: "join_verified", ok: true, clanId: clanAfterJoin });
+    return { ok: true, originalClanId, finalClanId: clanAfterJoin, log };
+}
+
+router.get("/health", (_req, res) => res.json({ ok: true, service: "single-worker-clan-cycle" }));
+
+router.post("/execute", async (req, res) => {
+    const startedAt = Date.now();
+    const log = [];
+    try {
+        const body = req.body || {};
+        const worker = parseWorker(body.localInfoXml || body.LocalInfoXml, body.mGameInfoXml || body.MGameInfoXml);
+        const result = await executeCycle(worker, body.playrixHeaders || {}, log);
+        return res.json({ ok: true, operation: "single_worker_leave_rejoin", worker: {
+            cityId: worker.cityId, cityName: worker.cityName, playerLevel: worker.playerLevel,
+            cityVersion: worker.cityVersion, originalClanId: result.originalClanId, finalClanId: result.finalClanId,
+            regata: worker.regata
+        }, log: result.log, durationMs: Date.now() - startedAt });
+    } catch (error) {
+        console.error("[ClanCycle]", error.statusCode || "ERROR", error.message || error);
+        return res.status(error.statusCode && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 502).json({
+            ok: false, operation: "single_worker_leave_rejoin", error: error.message || "cycle failed",
+            upstreamStatus: error.statusCode || null, log, durationMs: Date.now() - startedAt
+        });
+    }
+});
+
+module.exports = router;
+module.exports.parseWorker = parseWorker;
