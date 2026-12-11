@@ -173,10 +173,12 @@ async function playrixRequest(operation, worker, payload, requestHeaders = {}) {
         const response = await fetch(endpoint, { method: "POST", headers, body: encrypted.body, signal: controller.signal });
         const responseBody = Buffer.from(await response.arrayBuffer());
         const responseTsId = response.headers.get("ts-id") || response.headers.get("TS-ID");
+        const responseTsToken = response.headers.get("ts-token") || response.headers.get("TS-TOKEN") || "";
+        if (responseTsToken) requestHeaders["ts-token"] = responseTsToken;
         let decoded = null;
         try { decoded = responseBody.length && responseTsId ? decryptPayload(responseBody, responseTsId) : null; } catch (_) { decoded = null; }
         if (!response.ok) throw upstreamError(response.status, decoded || responseBody.toString("utf8").slice(0, 1000));
-        return { status: response.status, decoded, tsToken: response.headers.get("ts-token") || response.headers.get("TS-TOKEN") || "" };
+        return { status: response.status, decoded, tsToken: responseTsToken };
     } finally {
         clearTimeout(timer);
     }
@@ -236,11 +238,17 @@ async function verifyMemberClan(worker, requestHeaders, attempts = 5) {
 async function verifyMemberLeft(worker, requestHeaders, attempts = 5) {
     let lastClanId = "";
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
-        const response = updateSessionToken(requestHeaders, await playrixRequest("GetClanMemberData", worker, {
-            cityId: worker.cityId, userId: worker.cityId, consistentRead: true, more: true
-        }, requestHeaders));
-        lastClanId = memberClanId(response.decoded);
-        if (!lastClanId) return true;
+        try {
+            const response = updateSessionToken(requestHeaders, await playrixRequest("GetClanMemberData", worker, {
+                cityId: worker.cityId, userId: worker.cityId, consistentRead: true, more: true
+            }, requestHeaders));
+            lastClanId = memberClanId(response.decoded);
+            if (!lastClanId) return true;
+        } catch (error) {
+            if (error.statusCode !== 403) throw error;
+            // A rotated/short-lived session token can briefly produce 403.
+            // Retry verification only; never repeat RemoveClanMember here.
+        }
         if (attempt < attempts) await wait(1000);
     }
     return false;
@@ -283,7 +291,121 @@ async function executeCycle(worker, requestHeaders, log) {
     return { ok: true, originalClanId, finalClanId: clanAfterJoin, log };
 }
 
+function parseLocalTask(body, worker) {
+    const input = body && body.task && typeof body.task === "object" ? body.task : {};
+    const gameTask = firstNode(parser.parse(worker.gameInfoXml), "Task") || firstNode(parser.parse(worker.gameInfoXml), "FreeTask") || {};
+    const taskId = text(input.taskId || input.id || firstAttr(gameTask, ["id", "taskId"]));
+    if (!taskId) throw new Error("task.taskId is required for local Regatta execution");
+
+    const regataId = Number(input.regataId || worker.regata.id || 0);
+    if (!Number.isFinite(regataId) || regataId <= 0) throw new Error("task.regataId is required and must be positive");
+
+    return {
+        taskId,
+        regataId,
+        taskCount: Math.max(0, Number(input.taskCount || 0)),
+        taskPoints: Math.max(0, Number(input.taskPoints || input.score || 0)),
+        league: Math.max(0, Number(input.league || 0)),
+        regataMode: Math.max(1, Number(input.regataMode || 5)),
+        options: text(input.options),
+        completed: Math.max(1, Number(input.completed || 1)),
+        refused: Number(input.refused || 0) ? 1 : 0,
+        retry: input.retry === undefined ? true : Boolean(input.retry),
+        rp: input.rp === undefined ? true : Boolean(input.rp)
+    };
+}
+
+async function getRegataResult(worker, requestHeaders) {
+    return updateSessionToken(requestHeaders, await playrixRequest("GetRegataResult", worker, {
+        cityId: worker.cityId,
+        clanId: worker.clanId
+    }, requestHeaders));
+}
+
+async function finishRegataTask(worker, requestHeaders, task) {
+    const shortMemberId = worker.cityId.length >= 3 ? worker.cityId.slice(0, 3) : worker.cityId;
+    const completed = Math.max(1, task.completed || task.taskCount + 1);
+    const takenData = {
+        c: task.taskCount + 1,
+        id: task.taskId
+    };
+    return updateSessionToken(requestHeaders, await playrixRequest("FinishRegataTask", worker, {
+        action: "sync",
+        cityId: worker.cityId,
+        clanId: worker.clanId,
+        completed,
+        league: task.league,
+        options: task.options,
+        refused: task.refused,
+        regataId: task.regataId,
+        regataMode: task.regataMode,
+        retry: task.retry,
+        rp: task.rp,
+        score: -1,
+        shortMemberId,
+        takenData,
+        userScore: task.taskPoints || 15000
+    }, requestHeaders));
+}
+
+async function executeLocalWorker(worker, requestHeaders, task, log) {
+    log.push({ stage: "local_worker_validated", ok: true, taskId: task.taskId, regataId: task.regataId });
+
+    const before = await getRegataResult(worker, requestHeaders);
+    log.push({ stage: "regata_result_before", ok: true, decoded: before.decoded || null });
+
+    const cycle = await executeCycle(worker, requestHeaders, log);
+
+    const finished = await finishRegataTask(worker, requestHeaders, task);
+    log.push({ stage: "finish_regata_task", ok: true, decoded: finished.decoded || null });
+
+    const after = await getRegataResult(worker, requestHeaders);
+    log.push({ stage: "regata_result_after", ok: true, decoded: after.decoded || null });
+
+    return { cycle, task, regataBefore: before.decoded || null, regataAfter: after.decoded || null };
+}
+
 router.get("/health", (_req, res) => res.json({ ok: true, service: "single-worker-clan-cycle" }));
+
+// Local worker flow: validate task -> read Regatta -> leave/rejoin -> finish task -> verify result.
+router.post("/local-worker/execute", async (req, res) => {
+    const startedAt = Date.now();
+    const log = [];
+    try {
+        const body = req.body || {};
+        const worker = parseWorker(body.localInfoXml || body.LocalInfoXml, body.mGameInfoXml || body.MGameInfoXml);
+        const task = parseLocalTask(body, worker);
+        const result = await executeLocalWorker(worker, body.playrixHeaders || {}, task, log);
+        return res.json({
+            ok: true,
+            operation: "local_worker_regata_leave_rejoin",
+            worker: {
+                cityId: worker.cityId,
+                cityName: worker.cityName,
+                playerLevel: worker.playerLevel,
+                cityVersion: worker.cityVersion,
+                originalClanId: result.cycle.originalClanId,
+                finalClanId: result.cycle.finalClanId,
+                regata: worker.regata
+            },
+            task: result.task,
+            regataBefore: result.regataBefore,
+            regataAfter: result.regataAfter,
+            log,
+            durationMs: Date.now() - startedAt
+        });
+    } catch (error) {
+        console.error("[LocalWorker]", error.statusCode || "ERROR", error.message || error);
+        return res.status(error.statusCode && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 502).json({
+            ok: false,
+            operation: "local_worker_regata_leave_rejoin",
+            error: error.message || "local worker flow failed",
+            upstreamStatus: error.statusCode || null,
+            log,
+            durationMs: Date.now() - startedAt
+        });
+    }
+});
 
 router.post("/execute", async (req, res) => {
     const startedAt = Date.now();
