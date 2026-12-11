@@ -225,11 +225,16 @@ function updateSessionToken(requestHeaders, response) {
 async function verifyMemberClan(worker, requestHeaders, attempts = 5) {
     let lastClanId = "";
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
-        const response = updateSessionToken(requestHeaders, await playrixRequest("GetClanMemberData", worker, {
-            cityId: worker.cityId, userId: worker.cityId, consistentRead: true, more: true
-        }, requestHeaders));
-        lastClanId = memberClanId(response.decoded);
-        if (lastClanId) return lastClanId;
+        try {
+            const response = updateSessionToken(requestHeaders, await playrixRequest("GetClanMemberData", worker, {
+                cityId: worker.cityId, userId: worker.cityId, consistentRead: true, more: true
+            }, requestHeaders));
+            lastClanId = memberClanId(response.decoded);
+            if (lastClanId) return lastClanId;
+        } catch (error) {
+            if (error.statusCode !== 403) throw error;
+            // Retry the verification only; do not repeat AddClanMember.
+        }
         if (attempt < attempts) await wait(1000);
     }
     return lastClanId;
