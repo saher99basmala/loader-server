@@ -1,4 +1,3 @@
-
 "use strict";
 
 const express = require("express");
@@ -270,8 +269,11 @@ function patchWorkerRegataXml(xml, worker, task) {
         .replace(/<Team\b[^>]*>[\s\S]*?<\/Team>/gi, "")
         .replace(/\s+(?:recalcScoreTime|recalcScoreLog)="[^"]*"/gi, "");
     const taskId = text(task.taskId) || "match3_remove_chips_yellow_green_1";
-    const score = Math.max(0, Number(task.taskPoints) || 15000);
     const count = Math.max(1, Number(task.taskCount) || 100);
+    // The APK stores the aggregate Regatta score in SaveCity: points per
+    // task multiplied by the number of completed tasks. FinishRegataTask
+    // still receives the per-task userScore separately.
+    const score = Math.max(0, (Number(task.taskPoints) || 15000) * count);
     const now = Math.floor(Date.now() / 1000);
     function attr(tag, name, value) {
         const re = new RegExp(`(<${tag}\\b[^>]*\\s${name}=")[^"]*("[^>]*>)`, "i");
