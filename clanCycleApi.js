@@ -1,3 +1,4 @@
+
 "use strict";
 
 const express = require("express");
@@ -316,7 +317,6 @@ async function fetchSaveCityTemplate(worker, headers) {
                 "ts-bver": worker.cityVersion || worker.buildVersion || "40.1.0",
                 "ts-fver": worker.buildVersion || "4000",
                 "ts-gpid": "new",
-                "ts-token": headers["ts-token"] || headers["TS-TOKEN"] || worker.tsToken || "",
                 "ts-id": encrypted.tsId
             },
             body: encrypted.body,
