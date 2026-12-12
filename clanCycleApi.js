@@ -372,6 +372,124 @@ async function finishRegataTask(worker, requestHeaders, task) {
     }, requestHeaders));
 }
 
+async function sendLeaderInvite(leader, worker, leaderHeaders) {
+    return updateSessionToken(leaderHeaders, await playrixRequest("SendClanInvite", leader, {
+        cityId: leader.cityId,
+        clanId: leader.clanId,
+        clanName: leader.cityName || "Township",
+        flagData: "12,16,0,16,0,1",
+        fromId: leader.cityId,
+        fromLevel: Math.max(20, Number(leader.playerLevel) || 20),
+        fromName: leader.cityName || "Township",
+        fromType: 3,
+        league: 0,
+        text: "",
+        userId: worker.cityId
+    }, leaderHeaders));
+}
+
+async function acceptLeaderInvite(worker, requestHeaders, originalClanId) {
+    return updateSessionToken(requestHeaders, await playrixRequest("AddClanMember", worker, {
+        cityId: worker.cityId,
+        userId: worker.cityId,
+        clanId: originalClanId,
+        donateVersion: 537,
+        from: "invite",
+        level: Math.max(20, Number(worker.playerLevel) || 20),
+        name: worker.cityName || "Township",
+        opt: 0,
+        pic: "",
+        rMul: "",
+        resultVersion: 2,
+        rp: true,
+        searchClanHashV2: "",
+        searchClanRange: 0,
+        sp: "",
+        type: 1
+    }, requestHeaders));
+}
+
+async function executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderHeaders, task, log) {
+    if (leader.clanId !== worker.clanId) {
+        throw new Error(`leader clanId ${leader.clanId} does not match worker original clanId ${worker.clanId}`);
+    }
+
+    const before = await getRegataResult(worker, workerHeaders);
+    if (!task.taskId) task.taskId = firstTaskIdForRegata(before.decoded, task.regataId);
+    if (!task.taskId) throw new Error(`no active task was found in GetRegataResult for regataId ${task.regataId}; no clan change was performed`);
+    if (!regataContainsTask(before.decoded, task.taskId)) throw new Error(`taskId ${task.taskId} was not found in current Regatta; no clan change was performed`);
+    log.push({ stage: "leader_worker_validated", ok: true, workerCityId: worker.cityId, leaderCityId: leader.cityId, clanId: worker.clanId, taskId: task.taskId });
+
+    updateSessionToken(workerHeaders, await playrixRequest("RemoveClanMember", worker, {
+        cityId: worker.cityId, clanId: worker.clanId, userId: worker.cityId,
+        force: true, maxType: 4, newResultFormat: 1,
+        searchClanHashV2: "489_1_1_101_0", searchClanRange: 0
+    }, workerHeaders));
+    log.push({ stage: "worker_leave_request", ok: true });
+    if (!await verifyMemberLeft(worker, workerHeaders, 5)) throw new Error("worker leave verification failed");
+    log.push({ stage: "worker_leave_verified", ok: true });
+
+    updateSessionToken(leaderHeaders, await sendLeaderInvite(leader, worker, leaderHeaders));
+    log.push({ stage: "leader_invite_request", ok: true });
+    await wait(1000);
+
+    updateSessionToken(workerHeaders, await acceptLeaderInvite(worker, workerHeaders, worker.clanId));
+    log.push({ stage: "worker_accept_invite", ok: true });
+    const joinedClanId = await verifyMemberClan(worker, workerHeaders, 5);
+    if (joinedClanId !== worker.clanId) throw new Error(`leader invite join verification failed: expected ${worker.clanId}, got ${joinedClanId || "empty"}`);
+    log.push({ stage: "leader_join_verified", ok: true, clanId: joinedClanId });
+
+    const finished = await finishRegataTask(worker, workerHeaders, task);
+    log.push({ stage: "finish_regata_task", ok: true, decoded: finished.decoded || null });
+
+    let after = null;
+    let afterVerification = "verified";
+    try {
+        after = await getRegataResult(worker, workerHeaders);
+        log.push({ stage: "regata_result_after", ok: true, resultAvailable: Boolean(after.decoded) });
+    } catch (error) {
+        if (error.statusCode !== 403) throw error;
+        afterVerification = "pending_403";
+        log.push({ stage: "regata_result_after", ok: false, verification: "pending", warning: "final GetRegataResult returned HTTP 403" });
+    }
+    return { task, before: before.decoded || null, after: after && after.decoded ? after.decoded : null, afterVerification };
+}
+
+async function executeTaskOnly(worker, headers, task, log) {
+    const before = await getRegataResult(worker, headers);
+    if (!task.taskId) task.taskId = firstTaskIdForRegata(before.decoded, task.regataId);
+    if (!task.taskId || !regataContainsTask(before.decoded, task.taskId)) throw new Error(`taskId ${task.taskId || ""} was not found in current Regatta`);
+    const finished = await finishRegataTask(worker, headers, task);
+    log.push({ stage: "finish_regata_task", ok: true, taskId: task.taskId, decoded: finished.decoded || null });
+    return { task, before: before.decoded || null, after: null, afterVerification: "not_requested" };
+}
+
+async function leaveOnly(worker, headers, log) {
+    const originalClanId = worker.clanId;
+    updateSessionToken(headers, await playrixRequest("RemoveClanMember", worker, {
+        cityId: worker.cityId, clanId: originalClanId, userId: worker.cityId,
+        force: true, maxType: 4, newResultFormat: 1,
+        searchClanHashV2: "489_1_1_101_0", searchClanRange: 0
+    }, headers));
+    log.push({ stage: "worker_leave_request", ok: true });
+    if (!await verifyMemberLeft(worker, headers, 5)) throw new Error("worker leave verification failed");
+    log.push({ stage: "worker_leave_verified", ok: true });
+    return { originalClanId, finalClanId: "" };
+}
+
+async function rejoinOnly(worker, leader, workerHeaders, leaderHeaders, log) {
+    if (worker.clanId !== leader.clanId) throw new Error(`leader clanId ${leader.clanId} does not match worker original clanId ${worker.clanId}`);
+    updateSessionToken(leaderHeaders, await sendLeaderInvite(leader, worker, leaderHeaders));
+    log.push({ stage: "leader_invite_request", ok: true });
+    await wait(1000);
+    updateSessionToken(workerHeaders, await acceptLeaderInvite(worker, workerHeaders, worker.clanId));
+    log.push({ stage: "worker_accept_invite", ok: true });
+    const finalClanId = await verifyMemberClan(worker, workerHeaders, 5);
+    if (finalClanId !== worker.clanId) throw new Error(`leader invite join verification failed: expected ${worker.clanId}, got ${finalClanId || "empty"}`);
+    log.push({ stage: "leader_join_verified", ok: true, clanId: finalClanId });
+    return { originalClanId: worker.clanId, finalClanId };
+}
+
 function regataContainsTask(value, taskId) {
     if (typeof value === "string" && value.trim().startsWith("{")) {
         try { return regataContainsTask(JSON.parse(value), taskId); } catch (_) { return false; }
@@ -486,6 +604,63 @@ router.post("/execute", async (req, res) => {
             ok: false, operation: "single_worker_leave_rejoin", error: error.message || "cycle failed",
             upstreamStatus: error.statusCode || null, log, durationMs: Date.now() - startedAt
         });
+    }
+});
+
+router.post("/leader-worker/execute", async (req, res) => {
+    const startedAt = Date.now();
+    const log = [];
+    try {
+        const body = req.body || {};
+        const workerBody = body.worker || {};
+        const leaderBody = body.leader || {};
+        const worker = parseWorker(workerBody.localInfoXml || workerBody.LocalInfoXml, workerBody.mGameInfoXml || workerBody.MGameInfoXml);
+        const leader = parseWorker(leaderBody.localInfoXml || leaderBody.LocalInfoXml, leaderBody.mGameInfoXml || leaderBody.MGameInfoXml);
+        const task = parseLocalTask(body, worker);
+        const result = await executeLeaderWorkerFlow(worker, leader, workerBody.playrixHeaders || {}, leaderBody.playrixHeaders || {}, task, log);
+        return res.json({
+            ok: true,
+            operation: "leader_worker_regata_leave_invite_rejoin",
+            worker: { cityId: worker.cityId, cityName: worker.cityName, originalClanId: worker.clanId, finalClanId: worker.clanId },
+            leader: { cityId: leader.cityId, clanId: leader.clanId, cityName: leader.cityName },
+            task: result.task,
+            regataBefore: result.before,
+            regataAfter: result.after,
+            afterVerification: result.afterVerification,
+            log,
+            durationMs: Date.now() - startedAt
+        });
+    } catch (error) {
+        console.error("[LeaderWorker]", error.statusCode || "ERROR", error.message || error);
+        return res.status(error.statusCode && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 502).json({
+            ok: false, operation: "leader_worker_regata_leave_invite_rejoin",
+            error: error.message || "leader worker flow failed", upstreamStatus: error.statusCode || null,
+            log, durationMs: Date.now() - startedAt
+        });
+    }
+});
+
+router.post("/leader-worker/action", async (req, res) => {
+    const startedAt = Date.now();
+    const log = [];
+    try {
+        const body = req.body || {};
+        const workerBody = body.worker || {};
+        const leaderBody = body.leader || {};
+        const worker = parseWorker(workerBody.localInfoXml || workerBody.LocalInfoXml, workerBody.mGameInfoXml || workerBody.MGameInfoXml);
+        const workerHeaders = workerBody.playrixHeaders || {};
+        const action = text(body.action || "task").toLowerCase();
+        let result;
+        if (action === "task") result = await executeTaskOnly(worker, workerHeaders, parseLocalTask(body, worker), log);
+        else if (action === "leave") result = await leaveOnly(worker, workerHeaders, log);
+        else {
+            const leader = parseWorker(leaderBody.localInfoXml || leaderBody.LocalInfoXml, leaderBody.mGameInfoXml || leaderBody.MGameInfoXml);
+            result = await rejoinOnly(worker, leader, workerHeaders, leaderBody.playrixHeaders || {}, log);
+        }
+        return res.json({ ok: true, operation: `leader_worker_${action}`, action, worker: { cityId: worker.cityId, originalClanId: worker.clanId, finalClanId: result.finalClanId || worker.clanId }, log, result, durationMs: Date.now() - startedAt });
+    } catch (error) {
+        console.error("[LeaderWorkerAction]", error.statusCode || "ERROR", error.message || error);
+        return res.status(error.statusCode && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 502).json({ ok: false, operation: "leader_worker_action", error: error.message || "action failed", upstreamStatus: error.statusCode || null, log, durationMs: Date.now() - startedAt });
     }
 });
 
