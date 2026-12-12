@@ -972,6 +972,52 @@ async function executeLocalWorker(worker, requestHeaders, task, log) {
 
 router.get("/health", (_req, res) => res.json({ ok: true, service: "single-worker-clan-cycle" }));
 
+// Clan Master: parse the locally supplied leader/worker saves and return only
+// the non-secret metadata needed by the Lua menu. No file is read from disk.
+router.post("/leader-worker/inspect", (req, res) => {
+    try {
+        const body = req.body || {};
+        const workerBody = body.worker || {};
+        const leaderBody = body.leader || {};
+        const worker = parseWorker(
+            workerBody.localInfoXml || workerBody.LocalInfoXml,
+            workerBody.mGameInfoXml || workerBody.MGameInfoXml
+        );
+        const leader = parseWorker(
+            leaderBody.localInfoXml || leaderBody.LocalInfoXml,
+            leaderBody.mGameInfoXml || leaderBody.MGameInfoXml
+        );
+        return res.json({
+            ok: true,
+            operation: "clan_master_inspect",
+            worker: {
+                cityId: worker.cityId,
+                cityName: worker.cityName,
+                playerName: worker.playerName,
+                playerLevel: worker.playerLevel,
+                clanId: worker.clanId,
+                clanName: worker.clanName,
+                cityVersion: worker.cityVersion,
+                buildVersion: worker.buildVersion,
+                regata: worker.regata
+            },
+            leader: {
+                cityId: leader.cityId,
+                cityName: leader.cityName,
+                playerName: leader.playerName,
+                playerLevel: leader.playerLevel,
+                clanId: leader.clanId,
+                clanName: leader.clanName,
+                cityVersion: leader.cityVersion,
+                buildVersion: leader.buildVersion,
+                regata: leader.regata
+            }
+        });
+    } catch (error) {
+        return res.status(400).json({ ok: false, operation: "clan_master_inspect", error: error.message || "inspect failed" });
+    }
+});
+
 // Local worker flow: validate task -> read Regatta -> leave/rejoin -> finish task -> verify result.
 router.post("/local-worker/execute", async (req, res) => {
     const startedAt = Date.now();
@@ -1080,6 +1126,10 @@ router.post("/leader-worker/action", async (req, res) => {
         log.push({ stage: "action_received", ok: true, action });
         let result;
         if (action === "task") result = await executeTaskOnly(worker, workerHeaders, parseLocalTask(body, worker), log);
+        else if (action === "full") {
+            const leader = parseWorker(leaderBody.localInfoXml || leaderBody.LocalInfoXml, leaderBody.mGameInfoXml || leaderBody.MGameInfoXml);
+            result = await executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderBody.playrixHeaders || {}, parseLocalTask(body, worker), log);
+        }
         else if (action === "leave") {
             const leader = body.leader && (body.leader.localInfoXml || body.leader.LocalInfoXml)
                 ? parseWorker(body.leader.localInfoXml || body.leader.LocalInfoXml, body.leader.mGameInfoXml || body.leader.MGameInfoXml)
