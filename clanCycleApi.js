@@ -132,7 +132,10 @@ function parseWorker(localInfoXml, gameInfoXml) {
         firstAttr(version, ["bver", "BVer", "tsBver", "ts_bver"]);
     const tsFver = firstAttr(aws, ["fver", "FVer", "tsFver", "ts_fver"]) ||
         firstAttr(version, ["fver", "FVer", "tsFver", "ts_fver"]);
-    const cityName = firstAttr(firstNode(local, "friend") || {}, ["city_name", "name"]);
+    const friend = firstNode(local, "friend") || {};
+    const cityName = firstAttr(friend, ["city_name", "cityName", "name"]);
+    const playerName = firstAttr(friend, ["playerName", "player_name", "name"]) || cityName;
+    const playerPic = firstAttr(friend, ["playerPic", "player_pic", "pic", "picture", "avatar", "icon"]);
     const clanName = firstAttr(regataCenter, ["clanName", "clan_name", "name"]) ||
         firstAttr(firstNode(local, "Clan") || {}, ["clanName", "clan_name", "name"]) ||
         firstAttr(firstNode(game, "Clan") || {}, ["clanName", "clan_name", "name"]);
@@ -150,6 +153,8 @@ function parseWorker(localInfoXml, gameInfoXml) {
         cityId,
         clanId,
         cityName,
+        playerName,
+        playerPic,
         clanName,
         playerLevel,
         cityVersion,
@@ -547,7 +552,7 @@ async function executeCycle(worker, requestHeaders, log) {
     updateSessionToken(requestHeaders, await playrixRequest("AddClanMember", worker, {
         cityId: worker.cityId, userId: worker.cityId, clanId: originalClanId,
         donateVersion: 537, from: "free", level: Number(worker.playerLevel) || 20,
-        name: worker.cityName || "Township", opt: 0, pic: "", rMul: "", resultVersion: 2,
+        name: worker.playerName || worker.cityName || "Township", opt: 0, pic: worker.playerPic || "", rMul: "", resultVersion: 2,
         rp: true, searchClanHashV2: "489_1_1_101_0", searchClanRange: 0,
         sp: "", type: 1
     }, requestHeaders));
@@ -656,7 +661,7 @@ async function sendLeaderInvite(leader, worker, leaderHeaders) {
         flagData: "12,16,0,16,0,1",
         fromId: leader.cityId,
         fromLevel: Math.max(20, Number(leader.playerLevel) || 20),
-        fromName: leader.cityName || "Township",
+        fromName: leader.playerName || leader.cityName || "Township",
         fromType: 3,
         league: 0,
         text: "",
@@ -685,9 +690,9 @@ async function acceptLeaderInvite(worker, requestHeaders, originalClanId, from =
         donateVersion: 537,
         from,
         level: Math.max(20, Number(worker.playerLevel) || 20),
-        name: worker.cityName || "Township",
+        name: worker.playerName || worker.cityName || "Township",
         opt: 0,
-        pic: "",
+        pic: worker.playerPic || "",
         rMul: "",
         resultVersion: 2,
         rp: true,
