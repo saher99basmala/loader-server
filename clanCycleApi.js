@@ -712,8 +712,24 @@ async function acceptInviteLikeApk(worker, requestHeaders, expectedClanId) {
 async function acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, expectedClanId, log) {
     try {
         const free = await acceptLeaderInvite(worker, workerHeaders, expectedClanId, "free", "489_1_1_101_0");
-        return { response: free, alreadyMember: false, inviteSent: false };
+        // A 2xx response can mean that the request was accepted for
+        // processing, not that the membership projection is already updated.
+        // Verify it before skipping the APK invite fallback.
+        const freeClanId = await verifyMemberClan(worker, workerHeaders, 3);
+        log.push({
+            stage: "worker_free_membership_check",
+            ok: freeClanId === expectedClanId,
+            clanId: freeClanId || ""
+        });
+        if (freeClanId === expectedClanId) {
+            return { response: free, alreadyMember: true, inviteSent: false };
+        }
     } catch (freeError) {
+        // The APK proceeds to the invitation path when free join is rejected;
+        // an accepted-but-not-yet-visible free join follows the same path.
+        if (freeError.statusCode && freeError.statusCode !== 403) throw freeError;
+    }
+    {
         try {
             await sendLeaderInvite(leader, worker, leaderHeaders);
         } catch (inviteSendError) {
