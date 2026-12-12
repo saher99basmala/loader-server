@@ -735,6 +735,7 @@ async function acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, e
         } catch (inviteSendError) {
             log.push({
                 stage: "leader_session_check",
+                implementation: "apk-parity-bver-normalized-20261213",
                 ok: Boolean(text(leaderHeaders["ts-token"] || leaderHeaders["TS-TOKEN"] || leader.tsToken)),
                 protocolBver: playrixBver(leader),
                 protocolFver: playrixFver(leader),
