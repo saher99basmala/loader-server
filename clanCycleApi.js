@@ -374,7 +374,19 @@ async function saveCityPayload(worker, headers, task, log) {
 }
 
 async function saveCity(worker, headers, payload) {
-    return updateSessionToken(headers, await playrixRequest("SaveCity", worker, payload, headers));
+    let lastError = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+            return updateSessionToken(headers, await playrixRequest("SaveCity", worker, payload, headers));
+        } catch (error) {
+            lastError = error;
+            if (error.statusCode !== 403 || attempt === 2) throw error;
+            // Retry the same versioned SaveCity payload once. No clan or task
+            // mutation is repeated, and the payload remains idempotent.
+            await wait(900);
+        }
+    }
+    throw lastError || new Error("SaveCity failed");
 }
 
 async function saveCityBeforeFinish(worker, headers, task, log) {
