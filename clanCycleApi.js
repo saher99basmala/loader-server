@@ -281,17 +281,50 @@ function patchWorkerRegataXml(xml, worker, task) {
 }
 
 async function fetchSaveCityTemplate(worker, headers) {
-    const response = await playrixRequest("FetchCity", worker, {
-        cityId: worker.cityId
-    }, headers);
-    const decoded = response && response.decoded;
-    const candidate = decoded && decoded.result && typeof decoded.result === "object"
-        ? decoded.result
-        : decoded;
-    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
-        throw new Error("FetchCity returned no SaveCity template");
+    // FetchCity uses a different request contract than normal API calls:
+    // fetchCityId/cityVer/important, with ts-bp=i and the cityId query string.
+    const encrypted = encryptPayload({
+        cityId: "",
+        cityVer: Number(String(worker.cityVersion || "").split(/[,.]/)[0]) || 0,
+        fetchCityId: worker.cityId,
+        important: true
+    });
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    try {
+        const response = await fetch(`${PLAYRIX_BASE.replace(/\/$/, "")}/FetchCity?cityId=${encodeURIComponent(worker.cityId)}`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/octet-stream",
+                "Accept-Encoding": "identity",
+                "User-Agent": "okhttp/4.9.0",
+                "ts-bp": "i",
+                "ts-bver": worker.cityVersion || worker.buildVersion || "40.1.0",
+                "ts-fver": worker.buildVersion || "4000",
+                "ts-gpid": "new",
+                "ts-token": headers["ts-token"] || headers["TS-TOKEN"] || worker.tsToken || "",
+                "ts-id": encrypted.tsId
+            },
+            body: encrypted.body,
+            signal: controller.signal
+        });
+        const body = Buffer.from(await response.arrayBuffer());
+        const responseTsId = response.headers.get("ts-id") || response.headers.get("TS-ID");
+        const responseTsToken = response.headers.get("ts-token") || response.headers.get("TS-TOKEN") || "";
+        if (responseTsToken) headers["ts-token"] = responseTsToken;
+        if (!response.ok) throw upstreamError(response.status, body.toString("utf8").slice(0, 1000));
+        if (!responseTsId) throw new Error("FetchCity response missing ts-id");
+        const decoded = decryptPayload(body, responseTsId);
+        const candidate = decoded && decoded.result && typeof decoded.result === "object"
+            ? decoded.result
+            : decoded;
+        if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+            throw new Error("FetchCity returned no SaveCity template");
+        }
+        return candidate;
+    } finally {
+        clearTimeout(timer);
     }
-    return candidate;
 }
 
 async function saveCityPayload(worker, headers, task, log) {
