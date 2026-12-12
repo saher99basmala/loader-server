@@ -306,9 +306,11 @@ async function fetchSaveCityTemplate(worker, headers) {
         fetchCityId: worker.cityId,
         important: true
     });
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
-    try {
+    let lastError = null;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+      try {
         const response = await fetch(`${PLAYRIX_BASE.replace(/\/$/, "")}/FetchCity?cityId=${encodeURIComponent(worker.cityId)}`, {
             method: "POST",
             headers: {
@@ -348,9 +350,15 @@ async function fetchSaveCityTemplate(worker, headers) {
             throw new Error("FetchCity returned no SaveCity template");
         }
         return candidate;
-    } finally {
+      } catch (error) {
+        lastError = error;
+        if (error.statusCode !== 403 || attempt === 3) throw error;
+        await wait(700 * attempt);
+      } finally {
         clearTimeout(timer);
+      }
     }
+    throw lastError || new Error("FetchCity failed");
 }
 
 async function saveCityPayload(worker, headers, task, log) {
