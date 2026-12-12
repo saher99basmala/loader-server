@@ -734,6 +734,14 @@ async function acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, e
             await sendLeaderInvite(leader, worker, leaderHeaders);
         } catch (inviteSendError) {
             log.push({
+                stage: "leader_session_check",
+                ok: Boolean(text(leaderHeaders["ts-token"] || leaderHeaders["TS-TOKEN"] || leader.tsToken)),
+                protocolBver: playrixBver(leader),
+                protocolFver: playrixFver(leader),
+                clanNamePresent: Boolean(text(leader.clanName)),
+                playerLevel: Number(leader.playerLevel) || 0
+            });
+            log.push({
                 stage: "leader_invite_request",
                 ok: false,
                 leaderCityId: leader.cityId,
