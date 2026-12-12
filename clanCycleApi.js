@@ -674,19 +674,32 @@ async function acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, e
         const free = await acceptLeaderInvite(worker, workerHeaders, expectedClanId, "free", "489_1_1_101_0");
         return { response: free, alreadyMember: false, inviteSent: false };
     } catch (freeError) {
-        await sendLeaderInvite(leader, worker, leaderHeaders);
+        try {
+            await sendLeaderInvite(leader, worker, leaderHeaders);
+        } catch (inviteSendError) {
+            log.push({
+                stage: "leader_invite_request",
+                ok: false,
+                leaderCityId: leader.cityId,
+                workerCityId: worker.cityId,
+                upstreamStatus: inviteSendError.statusCode || null
+            });
+            throw inviteSendError;
+        }
         log.push({ stage: "leader_invite_request", ok: true, leaderCityId: leader.cityId, workerCityId: worker.cityId });
         await wait(30);
         try {
             const joined = await acceptLeaderInvite(worker, workerHeaders, expectedClanId, "invite", "");
             return { response: joined, alreadyMember: false, inviteSent: true };
         } catch (inviteError) {
+            log.push({ stage: "worker_accept_invite_attempt", ok: false, from: "invite", attempt: 1, upstreamStatus: inviteError.statusCode || null });
             // APK retries the invite-form AddClanMember once before falling
             // back to a member check.
             try {
                 const joinedRetry = await acceptLeaderInvite(worker, workerHeaders, expectedClanId, "invite", "");
                 return { response: joinedRetry, alreadyMember: false, inviteSent: true };
             } catch (retryError) {
+                log.push({ stage: "worker_accept_invite_attempt", ok: false, from: "invite", attempt: 2, upstreamStatus: retryError.statusCode || null });
                 if (retryError.statusCode !== 403) throw retryError;
                 const actualClanId = await verifyMemberClan(worker, workerHeaders, 3);
                 if (actualClanId !== expectedClanId) throw retryError;
@@ -717,7 +730,13 @@ async function executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderHead
     if (!await verifyMemberLeft(worker, workerHeaders, 5)) throw new Error("worker leave verification failed");
     log.push({ stage: "worker_leave_verified", ok: true });
 
-    const accepted = await acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, targetClanId, log);
+    let accepted;
+    try {
+        accepted = await acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, targetClanId, log);
+    } catch (error) {
+        log.push({ stage: "worker_accept_invite", ok: false, upstreamStatus: error.statusCode || null });
+        throw error;
+    }
     log.push({ stage: "worker_accept_invite", ok: true, alreadyMember: accepted.alreadyMember });
     let joinedClanId = targetClanId;
     if (accepted.alreadyMember) {
@@ -779,8 +798,13 @@ async function leaveOnly(worker, headers, log) {
 async function rejoinOnly(worker, leader, workerHeaders, leaderHeaders, log) {
     const targetClanId = leader.clanId;
     log.push({ stage: "clan_id_target", ok: true, source: "leader_file", workerPreviousClanId: worker.clanId, targetClanId });
-    log.push({ stage: "leader_invite_request", ok: false, leaderCityId: leader.cityId, workerCityId: worker.cityId });
-    const accepted = await acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, targetClanId, log);
+    let accepted;
+    try {
+        accepted = await acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, targetClanId, log);
+    } catch (error) {
+        log.push({ stage: "worker_accept_invite", ok: false, upstreamStatus: error.statusCode || null });
+        throw error;
+    }
     log.push({ stage: "worker_accept_invite", ok: true, alreadyMember: accepted.alreadyMember });
     let finalClanId = targetClanId;
     if (accepted.alreadyMember) {
