@@ -637,7 +637,7 @@ async function sendLeaderInvite(leader, worker, leaderHeaders) {
     }, leaderHeaders));
 }
 
-async function acceptLeaderInvite(worker, requestHeaders, originalClanId, from = "invite") {
+async function acceptLeaderInvite(worker, requestHeaders, originalClanId, from = "invite", searchClanHashV2 = "489_1_1_101_0") {
     return updateSessionToken(requestHeaders, await playrixRequest("AddClanMember", worker, {
         cityId: worker.cityId,
         userId: worker.cityId,
@@ -651,7 +651,7 @@ async function acceptLeaderInvite(worker, requestHeaders, originalClanId, from =
         rMul: "",
         resultVersion: 2,
         rp: true,
-        searchClanHashV2: "489_1_1_101_0",
+        searchClanHashV2: searchClanHashV2 || "",
         searchClanRange: 0,
         sp: "",
         type: 1
@@ -671,20 +671,27 @@ async function acceptInviteLikeApk(worker, requestHeaders, expectedClanId) {
 
 async function acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, expectedClanId, log) {
     try {
-        const free = await acceptLeaderInvite(worker, workerHeaders, expectedClanId, "free");
+        const free = await acceptLeaderInvite(worker, workerHeaders, expectedClanId, "free", "489_1_1_101_0");
         return { response: free, alreadyMember: false, inviteSent: false };
     } catch (freeError) {
-        const invite = await sendLeaderInvite(leader, worker, leaderHeaders);
+        await sendLeaderInvite(leader, worker, leaderHeaders);
         log.push({ stage: "leader_invite_request", ok: true, leaderCityId: leader.cityId, workerCityId: worker.cityId });
         await wait(30);
         try {
-            const joined = await acceptLeaderInvite(worker, workerHeaders, expectedClanId, "invite");
+            const joined = await acceptLeaderInvite(worker, workerHeaders, expectedClanId, "invite", "");
             return { response: joined, alreadyMember: false, inviteSent: true };
         } catch (inviteError) {
-            if (inviteError.statusCode !== 403) throw inviteError;
-            const actualClanId = await verifyMemberClan(worker, workerHeaders, 3);
-            if (actualClanId !== expectedClanId) throw inviteError;
-            return { response: null, alreadyMember: true, inviteSent: true };
+            // APK retries the invite-form AddClanMember once before falling
+            // back to a member check.
+            try {
+                const joinedRetry = await acceptLeaderInvite(worker, workerHeaders, expectedClanId, "invite", "");
+                return { response: joinedRetry, alreadyMember: false, inviteSent: true };
+            } catch (retryError) {
+                if (retryError.statusCode !== 403) throw retryError;
+                const actualClanId = await verifyMemberClan(worker, workerHeaders, 3);
+                if (actualClanId !== expectedClanId) throw retryError;
+                return { response: null, alreadyMember: true, inviteSent: true };
+            }
         }
     }
 }
