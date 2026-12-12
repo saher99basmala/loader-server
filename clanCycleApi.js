@@ -466,7 +466,9 @@ async function executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderHead
     if (joinedClanId !== worker.clanId) throw new Error(`leader invite join verification failed: expected ${worker.clanId}, got ${joinedClanId || "empty"}`);
     log.push({ stage: "leader_join_verified", ok: true, clanId: joinedClanId });
 
+    log.push({ stage: "finish_regata_task_request", ok: false, taskId: task.taskId, regataId: task.regataId, taskPoints: task.taskPoints });
     const finished = await finishRegataTask(worker, workerHeaders, task);
+    log[log.length - 1].ok = true;
     log.push({ stage: "finish_regata_task", ok: true, decoded: finished.decoded || null });
 
     let after = null;
@@ -488,7 +490,9 @@ async function executeTaskOnly(worker, headers, task, log) {
     log[log.length - 1].ok = true;
     if (!task.taskId) task.taskId = firstTaskIdForRegata(before.decoded, task.regataId);
     if (!task.taskId || !regataContainsTask(before.decoded, task.taskId)) throw new Error(`taskId ${task.taskId || ""} was not found in current Regatta`);
+    log.push({ stage: "finish_regata_task_request", ok: false, taskId: task.taskId, regataId: task.regataId, taskPoints: task.taskPoints });
     const finished = await finishRegataTask(worker, headers, task);
+    log[log.length - 1].ok = true;
     log.push({ stage: "finish_regata_task", ok: true, taskId: task.taskId, decoded: finished.decoded || null });
     return { task, before: before.decoded || null, after: null, afterVerification: "not_requested" };
 }
