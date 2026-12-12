@@ -29,10 +29,10 @@ function text(value) {
 }
 
 function playrixBver(worker) {
-    // Save XML commonly stores Version as "40,1,0", while the APK sends
-    // the same value to ts-bver/x-version/User-Agent as "40.1.0".
+    // APK TownshipLocalInfoReader reads Version.version and sends it raw.
+    // In current saves this is commonly "40,1,0" (commas are intentional).
     const raw = text(worker && (worker.tsBver || worker.cityVersion || worker.buildVersion));
-    return (raw || "39.0.5").replace(/,/g, ".");
+    return raw || "39.0.5";
 }
 
 function playrixFver(worker) {
@@ -128,10 +128,8 @@ function parseWorker(localInfoXml, gameInfoXml) {
         firstAttr(aws, ["FVer", "fver", "buildVersion"]);
     // APK TownshipLocalInfoReader supplies these as the protocol version
     // fields of WorkerItem, independently of the save's city Version text.
-    const tsBver = firstAttr(aws, ["bver", "BVer", "tsBver", "ts_bver", "version"]) ||
-        firstAttr(version, ["bver", "BVer", "tsBver", "ts_bver"]);
-    const tsFver = firstAttr(aws, ["fver", "FVer", "tsFver", "ts_fver"]) ||
-        firstAttr(version, ["fver", "FVer", "tsFver", "ts_fver"]);
+    const tsBver = cityVersion;
+    const tsFver = buildVersion;
     const friend = firstNode(local, "friend") || {};
     const cityName = firstAttr(friend, ["city_name", "cityName", "name"]);
     const playerName = firstAttr(friend, ["playerName", "player_name", "name"]) || cityName;
@@ -740,7 +738,7 @@ async function acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, e
         } catch (inviteSendError) {
             log.push({
                 stage: "leader_session_check",
-                implementation: "apk-parity-bver-normalized-20261213",
+                implementation: "apk-parity-raw-bver-20261213",
                 ok: Boolean(text(leaderHeaders["ts-token"] || leaderHeaders["TS-TOKEN"] || leader.tsToken)),
                 protocolBver: playrixBver(leader),
                 protocolFver: playrixFver(leader),
