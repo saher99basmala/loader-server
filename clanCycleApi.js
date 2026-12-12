@@ -162,6 +162,20 @@ function decryptPayload(body, tsId) {
     return JSON.parse(uncompressed.toString("utf8"));
 }
 
+function decompressFetchCityResponse(decrypted) {
+    const attempts = [
+        () => zlib.gunzipSync(decrypted),
+        () => zlib.inflateSync(decrypted),
+        () => zlib.inflateRawSync(decrypted)
+    ];
+    for (const decode of attempts) {
+        try { return decode(); } catch (_) { /* try the next supported format */ }
+    }
+    const trimmed = decrypted.toString("utf8").trim();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) return decrypted;
+    throw new Error("FetchCity response compression format is unsupported");
+}
+
 function upstreamError(status, body) {
     const error = new Error(`Playrix HTTP ${status}`);
     error.statusCode = status;
@@ -314,7 +328,17 @@ async function fetchSaveCityTemplate(worker, headers) {
         if (responseTsToken) headers["ts-token"] = responseTsToken;
         if (!response.ok) throw upstreamError(response.status, body.toString("utf8").slice(0, 1000));
         if (!responseTsId) throw new Error("FetchCity response missing ts-id");
-        const decoded = decryptPayload(body, responseTsId);
+        const decrypted = (() => {
+            requireKey();
+            const hex = String(responseTsId).slice(3);
+            if (hex.length < 56) throw new Error("FetchCity response ts-id is invalid");
+            const iv = Buffer.from(hex.slice(0, 24), "hex");
+            const tag = Buffer.from(hex.slice(24, 56), "hex");
+            const decipher = crypto.createDecipheriv("aes-128-gcm", AES_KEY, iv);
+            decipher.setAuthTag(tag);
+            return Buffer.concat([decipher.update(body), decipher.final()]);
+        })();
+        const decoded = JSON.parse(decompressFetchCityResponse(decrypted).toString("utf8"));
         const candidate = decoded && decoded.result && typeof decoded.result === "object"
             ? decoded.result
             : decoded;
