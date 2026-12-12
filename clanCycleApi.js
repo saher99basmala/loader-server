@@ -108,6 +108,9 @@ function parseWorker(localInfoXml, gameInfoXml) {
     const cityVersion = firstAttr(version, ["version", "ver"]);
     const buildVersion = firstAttr(version, ["FVer", "fver", "buildVersion"]);
     const cityName = firstAttr(firstNode(local, "friend") || {}, ["city_name", "name"]);
+    const clanName = firstAttr(regataCenter, ["clanName", "clan_name", "name"]) ||
+        firstAttr(firstNode(local, "Clan") || {}, ["clanName", "clan_name", "name"]) ||
+        firstAttr(firstNode(game, "Clan") || {}, ["clanName", "clan_name", "name"]);
     const playerLevel = firstAttr(firstNode(local, "friend") || {}, ["level", "lvl"]);
     const tsToken = firstAttr(aws, ["token", "tsToken", "ts-token"]);
 
@@ -118,6 +121,7 @@ function parseWorker(localInfoXml, gameInfoXml) {
         cityId,
         clanId,
         cityName,
+        clanName,
         playerLevel,
         cityVersion,
         buildVersion,
@@ -615,7 +619,7 @@ async function sendLeaderInvite(leader, worker, leaderHeaders) {
     return updateSessionToken(leaderHeaders, await playrixRequest("SendClanInvite", leader, {
         cityId: leader.cityId,
         clanId: leader.clanId,
-        clanName: leader.cityName || "Township",
+        clanName: leader.clanName || "Township",
         flagData: "12,16,0,16,0,1",
         fromId: leader.cityId,
         fromLevel: Math.max(20, Number(leader.playerLevel) || 20),
