@@ -28,6 +28,18 @@ function text(value) {
     return String(value).trim();
 }
 
+function playrixBver(worker) {
+    // Save XML commonly stores Version as "40,1,0", while the APK sends
+    // the same value to ts-bver/x-version/User-Agent as "40.1.0".
+    const raw = text(worker && (worker.cityVersion || worker.buildVersion));
+    return (raw || "39.0.5").replace(/,/g, ".");
+}
+
+function playrixFver(worker) {
+    const raw = text(worker && worker.buildVersion);
+    return raw || "3900";
+}
+
 function clanIdMismatchError(leaderClanId, workerClanId) {
     const error = new Error(`leader clanId ${leaderClanId} does not match worker original clanId ${workerClanId}`);
     error.statusCode = 400;
@@ -202,13 +214,15 @@ async function playrixRequest(operation, worker, payload, requestHeaders = {}) {
     const endpoint = `${PLAYRIX_BASE.replace(/\/$/, "")}/${operation}?cityId=${encodeURIComponent(worker.cityId)}`;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+    const bver = playrixBver(worker);
+    const fver = playrixFver(worker);
     const headers = {
         "Content-Type": "application/octet-stream",
         "Accept-Encoding": "gzip",
-        "User-Agent": `Township/${worker.buildVersion || "40.1.0"} (Android 13)`,
-        "ts-bver": worker.cityVersion || worker.buildVersion || "40.1.0",
-        "x-version": worker.cityVersion || worker.buildVersion || "40.1.0",
-        "ts-fver": worker.buildVersion || "4000",
+        "User-Agent": `Township/${bver} (Android 13)`,
+        "ts-bver": bver,
+        "x-version": bver,
+        "ts-fver": fver,
         "ts-gpid": "new",
         "ts-token": requestHeaders["ts-token"] || requestHeaders["TS-TOKEN"] || worker.tsToken,
         "ts-id": encrypted.tsId,
@@ -332,8 +346,8 @@ async function fetchSaveCityTemplate(worker, headers) {
                 "Accept-Encoding": "identity",
                 "User-Agent": "okhttp/4.9.0",
                 "ts-bp": "i",
-                "ts-bver": worker.cityVersion || worker.buildVersion || "40.1.0",
-                "ts-fver": worker.buildVersion || "4000",
+                "ts-bver": playrixBver(worker),
+                "ts-fver": playrixFver(worker),
                 "ts-gpid": "new",
                 "ts-id": encrypted.tsId
             },
