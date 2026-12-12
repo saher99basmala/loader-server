@@ -738,15 +738,19 @@ async function executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderHead
         throw error;
     }
     log.push({ stage: "worker_accept_invite", ok: true, alreadyMember: accepted.alreadyMember });
-    let joinedClanId = targetClanId;
-    if (accepted.alreadyMember) {
-        joinedClanId = await verifyMemberClan(worker, workerHeaders, 5);
-        if (joinedClanId !== targetClanId) throw new Error(`leader invite join verification failed: expected ${targetClanId}, got ${joinedClanId || "empty"}`);
-    } else {
-        log.push({ stage: "leader_join_verified", ok: true, clanId: targetClanId, verification: "add_clan_member_success" });
+    // A 2xx AddClanMember response only means that the request was accepted.
+    // The APK can return before the membership projection is readable, so the
+    // server must verify the worker's actual membership before reporting 200.
+    log.push({ stage: "leader_join_membership_check", ok: false });
+    const joinedClanId = await verifyMemberClan(worker, workerHeaders, 8);
+    if (joinedClanId !== targetClanId) {
+        const error = new Error(`leader invite join verification failed: expected ${targetClanId}, got ${joinedClanId || "empty"}`);
+        error.statusCode = joinedClanId ? 502 : 403;
+        throw error;
     }
+    log[log.length - 1].ok = true;
+    log.push({ stage: "leader_join_verified", ok: true, clanId: joinedClanId, verification: "get_clan_member_data" });
     worker.clanId = targetClanId;
-    if (accepted.alreadyMember) log.push({ stage: "leader_join_verified", ok: true, clanId: joinedClanId, verification: "member_check" });
 
     log.push({ stage: "finish_regata_task_request", ok: false, taskId: task.taskId, regataId: task.regataId, taskPoints: task.taskPoints });
     await saveCityBeforeFinish(worker, workerHeaders, task, log);
@@ -806,14 +810,15 @@ async function rejoinOnly(worker, leader, workerHeaders, leaderHeaders, log) {
         throw error;
     }
     log.push({ stage: "worker_accept_invite", ok: true, alreadyMember: accepted.alreadyMember });
-    let finalClanId = targetClanId;
-    if (accepted.alreadyMember) {
-        finalClanId = await verifyMemberClan(worker, workerHeaders, 5);
-        if (finalClanId !== targetClanId) throw new Error(`leader invite join verification failed: expected ${targetClanId}, got ${finalClanId || "empty"}`);
-        log.push({ stage: "leader_join_verified", ok: true, clanId: finalClanId, verification: "member_check" });
-    } else {
-        log.push({ stage: "leader_join_verified", ok: true, clanId: targetClanId, verification: "add_clan_member_success" });
+    log.push({ stage: "leader_join_membership_check", ok: false });
+    const finalClanId = await verifyMemberClan(worker, workerHeaders, 8);
+    if (finalClanId !== targetClanId) {
+        const error = new Error(`leader invite join verification failed: expected ${targetClanId}, got ${finalClanId || "empty"}`);
+        error.statusCode = finalClanId ? 502 : 403;
+        throw error;
     }
+    log[log.length - 1].ok = true;
+    log.push({ stage: "leader_join_verified", ok: true, clanId: finalClanId, verification: "get_clan_member_data" });
     return { originalClanId: worker.clanId, finalClanId };
 }
 
