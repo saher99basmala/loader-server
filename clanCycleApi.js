@@ -60,6 +60,26 @@ function firstNode(root, tag) {
     return findNodes(root, tag, [])[0] || null;
 }
 
+function findAttributeAnywhere(node, names) {
+    if (!node || typeof node !== "object") return "";
+    if (Array.isArray(node)) {
+        for (const item of node) {
+            const found = findAttributeAnywhere(item, names);
+            if (found) return found;
+        }
+        return "";
+    }
+    for (const [key, value] of Object.entries(node)) {
+        const clean = key.startsWith("@_") ? key.slice(2) : key;
+        if (names.includes(clean) && text(value)) return text(value);
+        if (value && typeof value === "object") {
+            const found = findAttributeAnywhere(value, names);
+            if (found) return found;
+        }
+    }
+    return "";
+}
+
 function parseWorker(localInfoXml, gameInfoXml) {
     if (typeof localInfoXml !== "string" || !localInfoXml.trim()) {
         throw new Error("localInfoXml is required");
@@ -79,7 +99,12 @@ function parseWorker(localInfoXml, gameInfoXml) {
     const regata = firstNode(game, "Regata") || firstNode(local, "Regata") || {};
 
     const cityId = firstAttr(aws, ["cityId", "city_id"]) || firstAttr(firstNode(local, "Var") || {}, ["cityId"]);
-    const clanId = firstAttr(regataCenter, ["clanId", "clan_id"]) || firstAttr(regata, ["clanId", "clan_id"]);
+    const clanId = firstAttr(regataCenter, ["clanId", "clan_id"]) ||
+        firstAttr(regata, ["clanId", "clan_id"]) ||
+        firstAttr(firstNode(local, "Clan") || {}, ["clanId", "clan_id", "id"]) ||
+        firstAttr(firstNode(game, "Clan") || {}, ["clanId", "clan_id", "id"]) ||
+        findAttributeAnywhere(local, ["clanId", "clan_id"]) ||
+        findAttributeAnywhere(game, ["clanId", "clan_id"]);
     const cityVersion = firstAttr(version, ["version", "ver"]);
     const buildVersion = firstAttr(version, ["FVer", "fver", "buildVersion"]);
     const cityName = firstAttr(firstNode(local, "friend") || {}, ["city_name", "name"]);
@@ -414,7 +439,9 @@ async function executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderHead
         throw new Error(`leader clanId ${leader.clanId} does not match worker original clanId ${worker.clanId}`);
     }
 
+    log.push({ stage: "task_read_regata_request", ok: false, cityId: worker.cityId });
     const before = await getRegataResult(worker, workerHeaders);
+    log[log.length - 1].ok = true;
     if (!task.taskId) task.taskId = firstTaskIdForRegata(before.decoded, task.regataId);
     if (!task.taskId) throw new Error(`no active task was found in GetRegataResult for regataId ${task.regataId}; no clan change was performed`);
     if (!regataContainsTask(before.decoded, task.taskId)) throw new Error(`taskId ${task.taskId} was not found in current Regatta; no clan change was performed`);
@@ -456,7 +483,9 @@ async function executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderHead
 }
 
 async function executeTaskOnly(worker, headers, task, log) {
+    log.push({ stage: "task_read_regata_request", ok: false, cityId: worker.cityId });
     const before = await getRegataResult(worker, headers);
+    log[log.length - 1].ok = true;
     if (!task.taskId) task.taskId = firstTaskIdForRegata(before.decoded, task.regataId);
     if (!task.taskId || !regataContainsTask(before.decoded, task.taskId)) throw new Error(`taskId ${task.taskId || ""} was not found in current Regatta`);
     const finished = await finishRegataTask(worker, headers, task);
@@ -466,12 +495,13 @@ async function executeTaskOnly(worker, headers, task, log) {
 
 async function leaveOnly(worker, headers, log) {
     const originalClanId = worker.clanId;
+    log.push({ stage: "worker_leave_request", ok: false });
     updateSessionToken(headers, await playrixRequest("RemoveClanMember", worker, {
         cityId: worker.cityId, clanId: originalClanId, userId: worker.cityId,
         force: true, maxType: 4, newResultFormat: 1,
         searchClanHashV2: "489_1_1_101_0", searchClanRange: 0
     }, headers));
-    log.push({ stage: "worker_leave_request", ok: true });
+    log[log.length - 1].ok = true;
     if (!await verifyMemberLeft(worker, headers, 5)) throw new Error("worker leave verification failed");
     log.push({ stage: "worker_leave_verified", ok: true });
     return { originalClanId, finalClanId: "" };
@@ -479,8 +509,9 @@ async function leaveOnly(worker, headers, log) {
 
 async function rejoinOnly(worker, leader, workerHeaders, leaderHeaders, log) {
     if (worker.clanId !== leader.clanId) throw new Error(`leader clanId ${leader.clanId} does not match worker original clanId ${worker.clanId}`);
+    log.push({ stage: "leader_invite_request", ok: false, leaderCityId: leader.cityId, workerCityId: worker.cityId });
     updateSessionToken(leaderHeaders, await sendLeaderInvite(leader, worker, leaderHeaders));
-    log.push({ stage: "leader_invite_request", ok: true });
+    log[log.length - 1].ok = true;
     await wait(1000);
     updateSessionToken(workerHeaders, await acceptLeaderInvite(worker, workerHeaders, worker.clanId));
     log.push({ stage: "worker_accept_invite", ok: true });
@@ -650,6 +681,7 @@ router.post("/leader-worker/action", async (req, res) => {
         const worker = parseWorker(workerBody.localInfoXml || workerBody.LocalInfoXml, workerBody.mGameInfoXml || workerBody.MGameInfoXml);
         const workerHeaders = workerBody.playrixHeaders || {};
         const action = text(body.action || "task").toLowerCase();
+        log.push({ stage: "action_received", ok: true, action });
         let result;
         if (action === "task") result = await executeTaskOnly(worker, workerHeaders, parseLocalTask(body, worker), log);
         else if (action === "leave") result = await leaveOnly(worker, workerHeaders, log);
