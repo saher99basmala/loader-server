@@ -454,7 +454,7 @@ async function verifyMemberClan(worker, requestHeaders, attempts = 5) {
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
         try {
             const response = updateSessionToken(requestHeaders, await playrixRequest("GetClanMemberData", worker, {
-                cityId: worker.cityId, userId: worker.cityId, consistentRead: true, more: true
+                cityId: worker.cityId, userId: worker.cityId, consistentRead: false, more: true
             }, requestHeaders));
             lastClanId = memberClanId(response.decoded);
             if (lastClanId) return lastClanId;
@@ -472,7 +472,7 @@ async function verifyMemberLeft(worker, requestHeaders, attempts = 5) {
     for (let attempt = 1; attempt <= attempts; attempt += 1) {
         try {
             const response = updateSessionToken(requestHeaders, await playrixRequest("GetClanMemberData", worker, {
-                cityId: worker.cityId, userId: worker.cityId, consistentRead: true, more: true
+                cityId: worker.cityId, userId: worker.cityId, consistentRead: false, more: true
             }, requestHeaders));
             lastClanId = memberClanId(response.decoded);
             if (!lastClanId) return true;
@@ -641,11 +641,22 @@ async function acceptLeaderInvite(worker, requestHeaders, originalClanId) {
         rMul: "",
         resultVersion: 2,
         rp: true,
-        searchClanHashV2: "",
+        searchClanHashV2: "489_1_1_101_0",
         searchClanRange: 0,
         sp: "",
         type: 1
     }, requestHeaders));
+}
+
+async function acceptInviteLikeApk(worker, requestHeaders, expectedClanId) {
+    try {
+        return { response: await acceptLeaderInvite(worker, requestHeaders, expectedClanId), alreadyMember: false };
+    } catch (error) {
+        if (error.statusCode !== 403) throw error;
+        const actualClanId = await verifyMemberClan(worker, requestHeaders, 3);
+        if (actualClanId !== expectedClanId) throw error;
+        return { response: null, alreadyMember: true };
+    }
 }
 
 async function executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderHeaders, task, log) {
@@ -674,8 +685,8 @@ async function executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderHead
     log.push({ stage: "leader_invite_request", ok: true });
     await wait(1000);
 
-    updateSessionToken(workerHeaders, await acceptLeaderInvite(worker, workerHeaders, worker.clanId));
-    log.push({ stage: "worker_accept_invite", ok: true });
+    const accepted = await acceptInviteLikeApk(worker, workerHeaders, worker.clanId);
+    log.push({ stage: "worker_accept_invite", ok: true, alreadyMember: accepted.alreadyMember });
     const joinedClanId = await verifyMemberClan(worker, workerHeaders, 5);
     if (joinedClanId !== worker.clanId) throw new Error(`leader invite join verification failed: expected ${worker.clanId}, got ${joinedClanId || "empty"}`);
     log.push({ stage: "leader_join_verified", ok: true, clanId: joinedClanId });
@@ -733,8 +744,8 @@ async function rejoinOnly(worker, leader, workerHeaders, leaderHeaders, log) {
     updateSessionToken(leaderHeaders, await sendLeaderInvite(leader, worker, leaderHeaders));
     log[log.length - 1].ok = true;
     await wait(1000);
-    updateSessionToken(workerHeaders, await acceptLeaderInvite(worker, workerHeaders, worker.clanId));
-    log.push({ stage: "worker_accept_invite", ok: true });
+    const accepted = await acceptInviteLikeApk(worker, workerHeaders, worker.clanId);
+    log.push({ stage: "worker_accept_invite", ok: true, alreadyMember: accepted.alreadyMember });
     const finalClanId = await verifyMemberClan(worker, workerHeaders, 5);
     if (finalClanId !== worker.clanId) throw new Error(`leader invite join verification failed: expected ${worker.clanId}, got ${finalClanId || "empty"}`);
     log.push({ stage: "leader_join_verified", ok: true, clanId: finalClanId });
