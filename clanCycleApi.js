@@ -802,9 +802,12 @@ async function executeTaskOnly(worker, headers, task, log) {
     return { task, before: before.decoded || null, after: null, afterVerification: "not_requested" };
 }
 
-async function leaveOnly(worker, headers, log) {
-    const originalClanId = worker.clanId;
-    log.push({ stage: "worker_leave_request", ok: false });
+async function leaveOnly(worker, headers, log, clanIdOverride = "") {
+    // APK callDirectLeaveClan receives the current master/leader clan id.
+    // Prefer the dynamically parsed leader value when the leader file is
+    // supplied; fall back to the worker save for the standalone path.
+    const originalClanId = text(clanIdOverride) || worker.clanId;
+    log.push({ stage: "worker_leave_request", ok: false, clanId: originalClanId, source: text(clanIdOverride) ? "leader_file" : "worker_file" });
     updateSessionToken(headers, await playrixRequest("RemoveClanMember", worker, {
         cityId: worker.cityId, clanId: originalClanId, userId: worker.cityId,
         force: true, maxType: 4, newResultFormat: 1,
@@ -1003,7 +1006,12 @@ router.post("/leader-worker/action", async (req, res) => {
         log.push({ stage: "action_received", ok: true, action });
         let result;
         if (action === "task") result = await executeTaskOnly(worker, workerHeaders, parseLocalTask(body, worker), log);
-        else if (action === "leave") result = await leaveOnly(worker, workerHeaders, log);
+        else if (action === "leave") {
+            const leader = body.leader && (body.leader.localInfoXml || body.leader.LocalInfoXml)
+                ? parseWorker(body.leader.localInfoXml || body.leader.LocalInfoXml, body.leader.mGameInfoXml || body.leader.MGameInfoXml)
+                : null;
+            result = await leaveOnly(worker, workerHeaders, log, leader && leader.clanId);
+        }
         else {
             const leader = parseWorker(leaderBody.localInfoXml || leaderBody.LocalInfoXml, leaderBody.mGameInfoXml || leaderBody.MGameInfoXml);
             result = await rejoinOnly(worker, leader, workerHeaders, leaderBody.playrixHeaders || {}, log);
