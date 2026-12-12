@@ -280,13 +280,38 @@ function patchWorkerRegataXml(xml, worker, task) {
     return out;
 }
 
-function saveCityPayload(worker, task) {
+async function fetchSaveCityTemplate(worker, headers) {
+    const response = await playrixRequest("FetchCity", worker, {
+        cityId: worker.cityId
+    }, headers);
+    const decoded = response && response.decoded;
+    const candidate = decoded && decoded.result && typeof decoded.result === "object"
+        ? decoded.result
+        : decoded;
+    if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+        throw new Error("FetchCity returned no SaveCity template");
+    }
+    return candidate;
+}
+
+async function saveCityPayload(worker, headers, task, log) {
     const patched = patchWorkerRegataXml(worker.gameInfoXml, worker, task);
     const compressed = zlib.gzipSync(Buffer.from(patched, "utf8"));
     const encoded = save79Encode(compressed);
+    log.push({ stage: "savecity_template_request", ok: false });
+    const template = await fetchSaveCityTemplate(worker, headers);
+    log[log.length - 1].ok = true;
     const current = Number(String(worker.cityVersion || "").split(/[,.]/)[0]) || 0;
-    const ver = Math.max(current + 1, Math.floor(Date.now() / 1000));
-    return { cityId: worker.cityId, data: encoded.toString("base64"), prev: current, ver };
+    const templateVer = Number(template.ver) || current;
+    const prev = Number(template.prev) || 0;
+    const ver = Math.max(templateVer + 1, current + 1, Math.floor(Date.now() / 1000));
+    // APK behavior: clone the complete FetchCity JSON object, then overwrite these fields.
+    return Object.assign({}, template, {
+        cityId: worker.cityId,
+        data: encoded.toString("base64"),
+        prev,
+        ver
+    });
 }
 
 async function saveCity(worker, headers, payload) {
@@ -295,7 +320,7 @@ async function saveCity(worker, headers, payload) {
 
 async function saveCityBeforeFinish(worker, headers, task, log) {
     log.push({ stage: "savecity_prepare", ok: false });
-    const payload = saveCityPayload(worker, task);
+    const payload = await saveCityPayload(worker, headers, task, log);
     log[log.length - 1].ok = true;
     log.push({ stage: "savecity_request", ok: false, cityId: worker.cityId, ver: payload.ver });
     const response = await saveCity(worker, headers, payload);
