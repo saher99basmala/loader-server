@@ -807,13 +807,34 @@ async function leaveOnly(worker, headers, log, clanIdOverride = "") {
     // Prefer the dynamically parsed leader value when the leader file is
     // supplied; fall back to the worker save for the standalone path.
     const originalClanId = text(clanIdOverride) || worker.clanId;
+    const leaveLogIndex = log.length;
     log.push({ stage: "worker_leave_request", ok: false, clanId: originalClanId, source: text(clanIdOverride) ? "leader_file" : "worker_file" });
-    updateSessionToken(headers, await playrixRequest("RemoveClanMember", worker, {
+    log.push({
+        stage: "worker_session_check",
+        ok: Boolean(text(headers["ts-token"] || headers["TS-TOKEN"] || worker.tsToken)),
+        cityVersion: worker.cityVersion || "",
+        buildVersion: worker.buildVersion || ""
+    });
+    const payload = {
         cityId: worker.cityId, clanId: originalClanId, userId: worker.cityId,
         force: true, maxType: 4, newResultFormat: 1,
         searchClanHashV2: "489_1_1_101_0", searchClanRange: 0
-    }, headers));
-    log[log.length - 1].ok = true;
+    };
+    let leaveResponse = null;
+    let lastError = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+            leaveResponse = updateSessionToken(headers, await playrixRequest("RemoveClanMember", worker, payload, headers));
+            break;
+        } catch (error) {
+            lastError = error;
+            log.push({ stage: "worker_leave_attempt", ok: false, attempt, upstreamStatus: error.statusCode || null });
+            if (error.statusCode !== 403 || attempt === 2) throw error;
+            await wait(500);
+        }
+    }
+    if (!leaveResponse && lastError) throw lastError;
+    log[leaveLogIndex].ok = true;
     if (!await verifyMemberLeft(worker, headers, 5)) throw new Error("worker leave verification failed");
     log.push({ stage: "worker_leave_verified", ok: true });
     return { originalClanId, finalClanId: "" };
