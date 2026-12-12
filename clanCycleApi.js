@@ -31,12 +31,12 @@ function text(value) {
 function playrixBver(worker) {
     // Save XML commonly stores Version as "40,1,0", while the APK sends
     // the same value to ts-bver/x-version/User-Agent as "40.1.0".
-    const raw = text(worker && (worker.cityVersion || worker.buildVersion));
+    const raw = text(worker && (worker.tsBver || worker.cityVersion || worker.buildVersion));
     return (raw || "39.0.5").replace(/,/g, ".");
 }
 
 function playrixFver(worker) {
-    const raw = text(worker && worker.buildVersion);
+    const raw = text(worker && (worker.tsFver || worker.buildVersion));
     return raw || "3900";
 }
 
@@ -124,7 +124,14 @@ function parseWorker(localInfoXml, gameInfoXml) {
         findAttributeAnywhere(local, ["clanId", "clan_id"]) ||
         findAttributeAnywhere(game, ["clanId", "clan_id"]);
     const cityVersion = firstAttr(version, ["version", "ver"]);
-    const buildVersion = firstAttr(version, ["FVer", "fver", "buildVersion"]);
+    const buildVersion = firstAttr(version, ["FVer", "fver", "buildVersion"]) ||
+        firstAttr(aws, ["FVer", "fver", "buildVersion"]);
+    // APK TownshipLocalInfoReader supplies these as the protocol version
+    // fields of WorkerItem, independently of the save's city Version text.
+    const tsBver = firstAttr(aws, ["bver", "BVer", "tsBver", "ts_bver", "version"]) ||
+        firstAttr(version, ["bver", "BVer", "tsBver", "ts_bver"]);
+    const tsFver = firstAttr(aws, ["fver", "FVer", "tsFver", "ts_fver"]) ||
+        firstAttr(version, ["fver", "FVer", "tsFver", "ts_fver"]);
     const cityName = firstAttr(firstNode(local, "friend") || {}, ["city_name", "name"]);
     const clanName = firstAttr(regataCenter, ["clanName", "clan_name", "name"]) ||
         firstAttr(firstNode(local, "Clan") || {}, ["clanName", "clan_name", "name"]) ||
@@ -147,6 +154,8 @@ function parseWorker(localInfoXml, gameInfoXml) {
         playerLevel,
         cityVersion,
         buildVersion,
+        tsBver,
+        tsFver,
         tsToken,
         localInfoXml,
         gameInfoXml,
@@ -827,7 +836,9 @@ async function leaveOnly(worker, headers, log, clanIdOverride = "") {
         stage: "worker_session_check",
         ok: Boolean(text(headers["ts-token"] || headers["TS-TOKEN"] || worker.tsToken)),
         cityVersion: worker.cityVersion || "",
-        buildVersion: worker.buildVersion || ""
+        buildVersion: worker.buildVersion || "",
+        protocolBver: playrixBver(worker),
+        protocolFver: playrixFver(worker)
     });
     const payload = {
         cityId: worker.cityId, clanId: originalClanId, userId: worker.cityId,
