@@ -1,3 +1,4 @@
+
 "use strict";
 
 const express = require("express");
@@ -670,12 +671,8 @@ async function acceptInviteLikeApk(worker, requestHeaders, expectedClanId) {
 }
 
 async function executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderHeaders, task, log) {
-    if (leader.clanId !== worker.clanId) {
-        log.push({ stage: "clan_id_match", ok: false, workerClanId: worker.clanId, leaderClanId: leader.clanId });
-        throw clanIdMismatchError(leader.clanId, worker.clanId);
-    }
-    const targetClanId = worker.clanId;
-    log.push({ stage: "clan_id_match", ok: true, clanId: targetClanId });
+    const targetClanId = leader.clanId;
+    log.push({ stage: "clan_id_target", ok: true, source: "leader_file", workerPreviousClanId: worker.clanId, targetClanId });
 
     log.push({ stage: "task_read_regata_request", ok: false, cityId: worker.cityId });
     const before = await getRegataResult(worker, workerHeaders);
@@ -753,12 +750,8 @@ async function leaveOnly(worker, headers, log) {
 }
 
 async function rejoinOnly(worker, leader, workerHeaders, leaderHeaders, log) {
-    if (worker.clanId !== leader.clanId) {
-        log.push({ stage: "clan_id_match", ok: false, workerClanId: worker.clanId, leaderClanId: leader.clanId });
-        throw clanIdMismatchError(leader.clanId, worker.clanId);
-    }
-    const targetClanId = worker.clanId;
-    log.push({ stage: "clan_id_match", ok: true, clanId: targetClanId });
+    const targetClanId = leader.clanId;
+    log.push({ stage: "clan_id_target", ok: true, source: "leader_file", workerPreviousClanId: worker.clanId, targetClanId });
     log.push({ stage: "leader_invite_request", ok: false, leaderCityId: leader.cityId, workerCityId: worker.cityId });
     updateSessionToken(leaderHeaders, await sendLeaderInvite(leader, worker, leaderHeaders));
     log[log.length - 1].ok = true;
