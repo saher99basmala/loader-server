@@ -1,4 +1,3 @@
-
 "use strict";
 
 const express = require("express");
@@ -638,13 +637,13 @@ async function sendLeaderInvite(leader, worker, leaderHeaders) {
     }, leaderHeaders));
 }
 
-async function acceptLeaderInvite(worker, requestHeaders, originalClanId) {
+async function acceptLeaderInvite(worker, requestHeaders, originalClanId, from = "invite") {
     return updateSessionToken(requestHeaders, await playrixRequest("AddClanMember", worker, {
         cityId: worker.cityId,
         userId: worker.cityId,
         clanId: originalClanId,
         donateVersion: 537,
-        from: "invite",
+        from,
         level: Math.max(20, Number(worker.playerLevel) || 20),
         name: worker.cityName || "Township",
         opt: 0,
@@ -670,6 +669,26 @@ async function acceptInviteLikeApk(worker, requestHeaders, expectedClanId) {
     }
 }
 
+async function acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, expectedClanId, log) {
+    try {
+        const free = await acceptLeaderInvite(worker, workerHeaders, expectedClanId, "free");
+        return { response: free, alreadyMember: false, inviteSent: false };
+    } catch (freeError) {
+        const invite = await sendLeaderInvite(leader, worker, leaderHeaders);
+        log.push({ stage: "leader_invite_request", ok: true, leaderCityId: leader.cityId, workerCityId: worker.cityId });
+        await wait(30);
+        try {
+            const joined = await acceptLeaderInvite(worker, workerHeaders, expectedClanId, "invite");
+            return { response: joined, alreadyMember: false, inviteSent: true };
+        } catch (inviteError) {
+            if (inviteError.statusCode !== 403) throw inviteError;
+            const actualClanId = await verifyMemberClan(worker, workerHeaders, 3);
+            if (actualClanId !== expectedClanId) throw inviteError;
+            return { response: null, alreadyMember: true, inviteSent: true };
+        }
+    }
+}
+
 async function executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderHeaders, task, log) {
     const targetClanId = leader.clanId;
     log.push({ stage: "clan_id_target", ok: true, source: "leader_file", workerPreviousClanId: worker.clanId, targetClanId });
@@ -691,16 +710,17 @@ async function executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderHead
     if (!await verifyMemberLeft(worker, workerHeaders, 5)) throw new Error("worker leave verification failed");
     log.push({ stage: "worker_leave_verified", ok: true });
 
-    updateSessionToken(leaderHeaders, await sendLeaderInvite(leader, worker, leaderHeaders));
-    log.push({ stage: "leader_invite_request", ok: true });
-    await wait(1000);
-
-    const accepted = await acceptInviteLikeApk(worker, workerHeaders, targetClanId);
+    const accepted = await acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, targetClanId, log);
     log.push({ stage: "worker_accept_invite", ok: true, alreadyMember: accepted.alreadyMember });
-    const joinedClanId = await verifyMemberClan(worker, workerHeaders, 5);
-    if (joinedClanId !== targetClanId) throw new Error(`leader invite join verification failed: expected ${targetClanId}, got ${joinedClanId || "empty"}`);
+    let joinedClanId = targetClanId;
+    if (accepted.alreadyMember) {
+        joinedClanId = await verifyMemberClan(worker, workerHeaders, 5);
+        if (joinedClanId !== targetClanId) throw new Error(`leader invite join verification failed: expected ${targetClanId}, got ${joinedClanId || "empty"}`);
+    } else {
+        log.push({ stage: "leader_join_verified", ok: true, clanId: targetClanId, verification: "add_clan_member_success" });
+    }
     worker.clanId = targetClanId;
-    log.push({ stage: "leader_join_verified", ok: true, clanId: joinedClanId });
+    if (accepted.alreadyMember) log.push({ stage: "leader_join_verified", ok: true, clanId: joinedClanId, verification: "member_check" });
 
     log.push({ stage: "finish_regata_task_request", ok: false, taskId: task.taskId, regataId: task.regataId, taskPoints: task.taskPoints });
     await saveCityBeforeFinish(worker, workerHeaders, task, log);
@@ -753,14 +773,16 @@ async function rejoinOnly(worker, leader, workerHeaders, leaderHeaders, log) {
     const targetClanId = leader.clanId;
     log.push({ stage: "clan_id_target", ok: true, source: "leader_file", workerPreviousClanId: worker.clanId, targetClanId });
     log.push({ stage: "leader_invite_request", ok: false, leaderCityId: leader.cityId, workerCityId: worker.cityId });
-    updateSessionToken(leaderHeaders, await sendLeaderInvite(leader, worker, leaderHeaders));
-    log[log.length - 1].ok = true;
-    await wait(1000);
-    const accepted = await acceptInviteLikeApk(worker, workerHeaders, targetClanId);
+    const accepted = await acceptClanLikeApk(worker, workerHeaders, leader, leaderHeaders, targetClanId, log);
     log.push({ stage: "worker_accept_invite", ok: true, alreadyMember: accepted.alreadyMember });
-    const finalClanId = await verifyMemberClan(worker, workerHeaders, 5);
-    if (finalClanId !== targetClanId) throw new Error(`leader invite join verification failed: expected ${targetClanId}, got ${finalClanId || "empty"}`);
-    log.push({ stage: "leader_join_verified", ok: true, clanId: finalClanId });
+    let finalClanId = targetClanId;
+    if (accepted.alreadyMember) {
+        finalClanId = await verifyMemberClan(worker, workerHeaders, 5);
+        if (finalClanId !== targetClanId) throw new Error(`leader invite join verification failed: expected ${targetClanId}, got ${finalClanId || "empty"}`);
+        log.push({ stage: "leader_join_verified", ok: true, clanId: finalClanId, verification: "member_check" });
+    } else {
+        log.push({ stage: "leader_join_verified", ok: true, clanId: targetClanId, verification: "add_clan_member_success" });
+    }
     return { originalClanId: worker.clanId, finalClanId };
 }
 
