@@ -463,10 +463,22 @@ function firstTaskIdForRegata(decoded, regataId) {
 }
 
 async function getRegataResult(worker, requestHeaders) {
-    return updateSessionToken(requestHeaders, await playrixRequest("GetRegataResult", worker, {
-        cityId: worker.cityId,
-        clanId: worker.clanId
-    }, requestHeaders));
+    let lastError = null;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+            return updateSessionToken(requestHeaders, await playrixRequest("GetRegataResult", worker, {
+                cityId: worker.cityId,
+                clanId: worker.clanId
+            }, requestHeaders));
+        } catch (error) {
+            lastError = error;
+            if (error.statusCode !== 403 || attempt === 3) throw error;
+            // Playrix may briefly reject a request while rotating the session token.
+            // Retry only the read; never repeat a mutating operation here.
+            await wait(700 * attempt);
+        }
+    }
+    throw lastError || new Error("GetRegataResult failed");
 }
 
 async function finishRegataTask(worker, requestHeaders, task) {
