@@ -28,6 +28,12 @@ function text(value) {
     return String(value).trim();
 }
 
+function clanIdMismatchError(leaderClanId, workerClanId) {
+    const error = new Error(`leader clanId ${leaderClanId} does not match worker original clanId ${workerClanId}`);
+    error.statusCode = 400;
+    return error;
+}
+
 function asArray(value) {
     if (value === undefined || value === null) return [];
     return Array.isArray(value) ? value : [value];
@@ -666,7 +672,7 @@ async function acceptInviteLikeApk(worker, requestHeaders, expectedClanId) {
 async function executeLeaderWorkerFlow(worker, leader, workerHeaders, leaderHeaders, task, log) {
     if (leader.clanId !== worker.clanId) {
         log.push({ stage: "clan_id_match", ok: false, workerClanId: worker.clanId, leaderClanId: leader.clanId });
-        throw new Error(`leader clanId ${leader.clanId} does not match worker original clanId ${worker.clanId}`);
+        throw clanIdMismatchError(leader.clanId, worker.clanId);
     }
     const targetClanId = worker.clanId;
     log.push({ stage: "clan_id_match", ok: true, clanId: targetClanId });
@@ -749,7 +755,7 @@ async function leaveOnly(worker, headers, log) {
 async function rejoinOnly(worker, leader, workerHeaders, leaderHeaders, log) {
     if (worker.clanId !== leader.clanId) {
         log.push({ stage: "clan_id_match", ok: false, workerClanId: worker.clanId, leaderClanId: leader.clanId });
-        throw new Error(`leader clanId ${leader.clanId} does not match worker original clanId ${worker.clanId}`);
+        throw clanIdMismatchError(leader.clanId, worker.clanId);
     }
     const targetClanId = worker.clanId;
     log.push({ stage: "clan_id_match", ok: true, clanId: targetClanId });
