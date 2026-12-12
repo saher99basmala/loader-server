@@ -118,7 +118,11 @@ function parseWorker(localInfoXml, gameInfoXml) {
         firstAttr(firstNode(local, "Clan") || {}, ["clanName", "clan_name", "name"]) ||
         firstAttr(firstNode(game, "Clan") || {}, ["clanName", "clan_name", "name"]);
     const playerLevel = firstAttr(firstNode(local, "friend") || {}, ["level", "lvl"]);
-    const tsToken = firstAttr(aws, ["token", "tsToken", "ts-token"]);
+    // The APK keeps the current token on the AWS node, but older save files
+    // may place it under another auth/token node. Prefer AWS and only use a
+    // narrow fallback for the same known token attribute names.
+    const tsToken = firstAttr(aws, ["token", "tsToken", "ts-token"]) ||
+        findAttributeAnywhere(local, ["tsToken", "ts-token", "ts_token"]);
 
     if (!cityId) throw new Error("cityId was not found in LocalInfo.xml");
     if (!clanId) throw new Error("clanId was not found in RegataCenter/Regata");
@@ -622,7 +626,7 @@ async function finishRegataTask(worker, requestHeaders, task) {
 }
 
 async function sendLeaderInvite(leader, worker, leaderHeaders) {
-    return updateSessionToken(leaderHeaders, await playrixRequest("SendClanInvite", leader, {
+    const payload = {
         cityId: leader.cityId,
         clanId: leader.clanId,
         clanName: leader.clanName || "Township",
@@ -634,7 +638,20 @@ async function sendLeaderInvite(leader, worker, leaderHeaders) {
         league: 0,
         text: "",
         userId: worker.cityId
-    }, leaderHeaders));
+    };
+    let lastError = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+            return updateSessionToken(leaderHeaders, await playrixRequest("SendClanInvite", leader, payload, leaderHeaders));
+        } catch (error) {
+            lastError = error;
+            if (error.statusCode !== 403 || attempt === 2) throw error;
+            // A 403 can accompany a rotated ts-token. playrixRequest already
+            // copies a response token into leaderHeaders before throwing.
+            await wait(500);
+        }
+    }
+    throw lastError || new Error("SendClanInvite failed");
 }
 
 async function acceptLeaderInvite(worker, requestHeaders, originalClanId, from = "invite", searchClanHashV2 = "489_1_1_101_0") {
