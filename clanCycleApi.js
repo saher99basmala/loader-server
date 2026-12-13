@@ -1011,13 +1011,16 @@ router.post("/workers-template/upload", express.raw({ type: "*/*", limit: "50mb"
     }
 });
 
-router.get("/workers-template", (_req, res) => {
+function sendWorkersTemplate(_req, res) {
     if (!fs.existsSync(WORKERS_TEMPLATE_PATH)) {
         return res.status(404).json({ ok: false, error: "workers.json template has not been uploaded" });
     }
     res.type("application/json");
     return res.send(fs.readFileSync(WORKERS_TEMPLATE_PATH, "utf8"));
-});
+}
+
+router.get("/workers-template", sendWorkersTemplate);
+router.post("/workers-template", sendWorkersTemplate);
 
 // Clan Master: parse the locally supplied leader/worker saves and return only
 // the non-secret metadata needed by the Lua menu. No file is read from disk.
