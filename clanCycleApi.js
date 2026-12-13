@@ -26,7 +26,7 @@ const parser = new XMLParser({
 });
 
 const WORKERS_TEMPLATE_PATH = process.env.WORKERS_TEMPLATE_PATH ||
-    path.join(__dirname, "uploads", "workers-template.json");
+    path.join(__dirname, "workers-template.json");
 fs.mkdirSync(path.dirname(WORKERS_TEMPLATE_PATH), { recursive: true });
 
 function text(value) {
@@ -294,6 +294,19 @@ async function playrixRequest(operation, worker, payload, requestHeaders = {}) {
                 requestId: response.headers.get("x-request-id") || "",
                 hasTsId: Boolean(responseTsId),
                 hasTsToken: Boolean(responseTsToken)
+            };
+            error.sentHeaders = {
+                hasTsToken: Boolean(headers["ts-token"]),
+                tsTokenLength: String(headers["ts-token"] || "").length,
+                hasTsId: Boolean(headers["ts-id"]),
+                hasTsBver: Boolean(headers["ts-bver"]),
+                tsBver: String(headers["ts-bver"] || ""),
+                hasTsFver: Boolean(headers["ts-fver"]),
+                tsFver: String(headers["ts-fver"] || ""),
+                tsBp: String(headers["ts-bp"] || ""),
+                tsGpid: String(headers["ts-gpid"] || ""),
+                userAgent: String(headers["User-Agent"] || ""),
+                contentType: String(headers["Content-Type"] || "")
             };
             throw error;
         }
@@ -1102,6 +1115,7 @@ router.post("/workers/execute", async (req, res) => {
             upstreamStatus: error.statusCode || null,
             upstreamDetail: error.upstreamDetail || null,
             upstreamHeaders: error.upstreamHeaders || null,
+            sentHeaders: error.sentHeaders || null,
             log,
             durationMs: Date.now() - startedAt
         });
