@@ -1022,6 +1022,52 @@ function sendWorkersTemplate(_req, res) {
 router.get("/workers-template", sendWorkersTemplate);
 router.post("/workers-template", sendWorkersTemplate);
 
+function workerFromJsonRecord(record, fallbackClanId, fallbackClanName) {
+    if (!record || typeof record !== "object") throw new Error("workers.json account record is required");
+    const worker = {
+        cityId: text(record.city_id),
+        clanId: text(fallbackClanId),
+        clanName: text(fallbackClanName),
+        playerName: text(record.player_name),
+        playerPic: text(record.player_pic),
+        playerLevel: text(record.player_level),
+        cityVersion: text(record.city_ver),
+        tsBver: text(record.ts_bver),
+        tsFver: text(record.ts_fver),
+        tsToken: text(record.ts_token),
+        gameInfoXml: "",
+        localInfoXml: "",
+        regata: { id: "", clanId: text(fallbackClanId), score: "" }
+    };
+    if (!worker.cityId) throw new Error("workers.json account city_id is required");
+    if (!worker.tsToken) throw new Error("workers.json account ts_token is required");
+    return worker;
+}
+
+router.post("/workers/execute", async (req, res) => {
+    const startedAt = Date.now();
+    const log = [];
+    try {
+        const body = req.body || {};
+        const template = body.workers ? body : (body.template || {});
+        const workerRecord = Array.isArray(template.workers) ? template.workers[0] : null;
+        const leaderRecord = template.leader;
+        const targetClanId = text(template.master_clan_id || template.clan_id || template.leader_clan_id);
+        const targetClanName = text(template.master_clan_name || template.clan_name || template.leader_clan_name);
+        const worker = workerFromJsonRecord(workerRecord, text(template.clan_id), text(template.clan_name));
+        const leader = workerFromJsonRecord(leaderRecord, targetClanId, targetClanName);
+        const workerHeaders = { "ts-token": worker.tsToken };
+        const leaderHeaders = { "ts-token": leader.tsToken };
+        const action = text(body.action || "leave_rejoin").toLowerCase();
+        if (action !== "leave_rejoin") throw new Error("workers execution supports action=leave_rejoin only");
+        const left = await leaveOnly(worker, workerHeaders, log, worker.clanId);
+        const joined = await rejoinOnly(worker, leader, workerHeaders, leaderHeaders, log);
+        return res.json({ ok: true, operation: "workers_json_leave_rejoin", worker: { cityId: worker.cityId, originalClanId: left.originalClanId, finalClanId: joined.finalClanId }, log, durationMs: Date.now() - startedAt });
+    } catch (error) {
+        return res.status(error.statusCode && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 502).json({ ok: false, operation: "workers_json_leave_rejoin", error: error.message || "workers execution failed", upstreamStatus: error.statusCode || null, log, durationMs: Date.now() - startedAt });
+    }
+});
+
 // Clan Master: parse the locally supplied leader/worker saves and return only
 // the non-secret metadata needed by the Lua menu. No file is read from disk.
 router.post("/leader-worker/inspect", (req, res) => {
