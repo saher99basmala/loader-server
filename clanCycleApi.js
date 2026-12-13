@@ -3,6 +3,8 @@
 const express = require("express");
 const crypto = require("crypto");
 const zlib = require("zlib");
+const fs = require("fs");
+const path = require("path");
 const fetch = require("node-fetch");
 const { XMLParser } = require("fast-xml-parser");
 
@@ -22,6 +24,10 @@ const parser = new XMLParser({
     parseTagValue: false,
     trimValues: false
 });
+
+const WORKERS_TEMPLATE_PATH = process.env.WORKERS_TEMPLATE_PATH ||
+    path.join(__dirname, "uploads", "workers-template.json");
+fs.mkdirSync(path.dirname(WORKERS_TEMPLATE_PATH), { recursive: true });
 
 function text(value) {
     if (value === undefined || value === null) return "";
@@ -990,6 +996,28 @@ async function executeLocalWorker(worker, requestHeaders, task, log) {
 }
 
 router.get("/health", (_req, res) => res.json({ ok: true, service: "single-worker-clan-cycle" }));
+
+router.post("/workers-template/upload", express.raw({ type: "*/*", limit: "50mb" }), (req, res) => {
+    try {
+        const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from(typeof req.body === "object" ? JSON.stringify(req.body) : String(req.body || ""), "utf8");
+        const template = JSON.parse(raw.toString("utf8"));
+        if (!template || typeof template !== "object" || !template.leader || !Array.isArray(template.workers)) {
+            return res.status(400).json({ ok: false, error: "workers.json template must contain leader and workers" });
+        }
+        fs.writeFileSync(WORKERS_TEMPLATE_PATH, JSON.stringify(template, null, 2), "utf8");
+        return res.json({ ok: true, operation: "workers_template_upload", size: raw.length, workerCount: template.workers.length });
+    } catch (_) {
+        return res.status(400).json({ ok: false, error: "invalid workers.json template" });
+    }
+});
+
+router.get("/workers-template", (_req, res) => {
+    if (!fs.existsSync(WORKERS_TEMPLATE_PATH)) {
+        return res.status(404).json({ ok: false, error: "workers.json template has not been uploaded" });
+    }
+    res.type("application/json");
+    return res.send(fs.readFileSync(WORKERS_TEMPLATE_PATH, "utf8"));
+});
 
 // Clan Master: parse the locally supplied leader/worker saves and return only
 // the non-secret metadata needed by the Lua menu. No file is read from disk.
