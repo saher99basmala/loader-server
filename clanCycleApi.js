@@ -230,6 +230,26 @@ function upstreamError(status, body) {
     return error;
 }
 
+function redactDiagnostic(value, depth = 0) {
+    if (depth > 4) return "[truncated]";
+    if (typeof value === "string") {
+        return value
+            .replace(/(ts[-_]?token|claim[-_]?token|authorization|cookie)\s*[:=]\s*["']?[^,\s"'}]+/gi, "$1=[redacted]")
+            .slice(0, 4000);
+    }
+    if (Buffer.isBuffer(value)) return redactDiagnostic(value.toString("utf8"), depth + 1);
+    if (Array.isArray(value)) return value.slice(0, 20).map(item => redactDiagnostic(item, depth + 1));
+    if (value && typeof value === "object") {
+        const out = {};
+        for (const [key, child] of Object.entries(value)) {
+            if (/token|authorization|cookie|password|secret/i.test(key)) out[key] = "[redacted]";
+            else out[key] = redactDiagnostic(child, depth + 1);
+        }
+        return out;
+    }
+    return value;
+}
+
 async function playrixRequest(operation, worker, payload, requestHeaders = {}) {
     const encrypted = encryptPayload(payload);
     const endpoint = `${PLAYRIX_BASE.replace(/\/$/, "")}/${operation}?cityId=${encodeURIComponent(worker.cityId)}`;
@@ -265,7 +285,18 @@ async function playrixRequest(operation, worker, payload, requestHeaders = {}) {
         if (responseTsToken) requestHeaders["ts-token"] = responseTsToken;
         let decoded = null;
         try { decoded = responseBody.length && responseTsId ? decryptPayload(responseBody, responseTsId) : null; } catch (_) { decoded = null; }
-        if (!response.ok) throw upstreamError(response.status, decoded || responseBody.toString("utf8").slice(0, 1000));
+        if (!response.ok) {
+            const error = upstreamError(response.status, decoded || responseBody.toString("utf8").slice(0, 1000));
+            error.upstreamDetail = redactDiagnostic(decoded || responseBody.toString("utf8"));
+            error.upstreamHeaders = {
+                contentType: response.headers.get("content-type") || "",
+                contentEncoding: response.headers.get("content-encoding") || "",
+                requestId: response.headers.get("x-request-id") || "",
+                hasTsId: Boolean(responseTsId),
+                hasTsToken: Boolean(responseTsToken)
+            };
+            throw error;
+        }
         return { status: response.status, decoded, tsToken: responseTsToken };
     } finally {
         clearTimeout(timer);
@@ -1064,7 +1095,16 @@ router.post("/workers/execute", async (req, res) => {
         const joined = await rejoinOnly(worker, leader, workerHeaders, leaderHeaders, log);
         return res.json({ ok: true, operation: "workers_json_leave_rejoin", worker: { cityId: worker.cityId, originalClanId: left.originalClanId, finalClanId: joined.finalClanId }, log, durationMs: Date.now() - startedAt });
     } catch (error) {
-        return res.status(error.statusCode && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 502).json({ ok: false, operation: "workers_json_leave_rejoin", error: error.message || "workers execution failed", upstreamStatus: error.statusCode || null, log, durationMs: Date.now() - startedAt });
+        return res.status(error.statusCode && error.statusCode >= 400 && error.statusCode < 600 ? error.statusCode : 502).json({
+            ok: false,
+            operation: "workers_json_leave_rejoin",
+            error: error.message || "workers execution failed",
+            upstreamStatus: error.statusCode || null,
+            upstreamDetail: error.upstreamDetail || null,
+            upstreamHeaders: error.upstreamHeaders || null,
+            log,
+            durationMs: Date.now() - startedAt
+        });
     }
 });
 
