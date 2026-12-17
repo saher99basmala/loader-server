@@ -1,3 +1,4 @@
+
 "use strict";
 
 const express = require("express");
@@ -11,7 +12,7 @@ const { XMLParser } = require("fast-xml-parser");
 const router = express.Router();
 
 const MAX_XML = Number(process.env.CLAN_CYCLE_MAX_XML || 50 * 1024 * 1024);
-const TIMEOUT_MS = Number(process.env.CLAN_CYCLE_TIMEOUT_MS || 15000);
+const TIMEOUT_MS = Number(process.env.CLAN_CYCLE_TIMEOUT_MS || 150);
 const PLAYRIX_BASE = process.env.PLAYRIX_BASE_URL || "https://township.playrix.com/api/1";
 // Keep the same fallback as fetchCity.js for local/Render setups where
 // neither environment variable has been configured yet.
@@ -366,7 +367,7 @@ function patchWorkerRegataXml(xml, worker, task) {
     // The APK stores the aggregate Regatta score in SaveCity: points per
     // task multiplied by the number of completed tasks. FinishRegataTask
     // still receives the per-task userScore separately.
-    const score = Math.max(0, (Number(task.taskPoints) || 15000) * count);
+    const score = Math.max(0, (Number(task.taskPoints) || 150) * count);
     const now = Math.floor(Date.now() / 1000);
     function attr(tag, name, value) {
         const re = new RegExp(`(<${tag}\\b[^>]*\\s${name}=")[^"]*("[^>]*>)`, "i");
@@ -710,7 +711,7 @@ async function finishRegataTask(worker, requestHeaders, task) {
         score: -1,
         shortMemberId,
         takenData,
-        userScore: task.taskPoints || 15000
+        userScore: task.taskPoints || 150
     }, requestHeaders));
 }
 
