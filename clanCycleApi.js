@@ -12,7 +12,7 @@ const { XMLParser } = require("fast-xml-parser");
 const router = express.Router();
 
 const MAX_XML = Number(process.env.CLAN_CYCLE_MAX_XML || 50 * 1024 * 1024);
-const TIMEOUT_MS = Number(process.env.CLAN_CYCLE_TIMEOUT_MS || 150);
+const TIMEOUT_MS = Number(process.env.CLAN_CYCLE_TIMEOUT_MS || 15000);
 const PLAYRIX_BASE = process.env.PLAYRIX_BASE_URL || "https://township.playrix.com/api/1";
 // Keep the same fallback as fetchCity.js for local/Render setups where
 // neither environment variable has been configured yet.
